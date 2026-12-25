@@ -4,11 +4,16 @@ import { login } from "@/actions/auth";
 import { ActionForm } from "@/components/client";
 import { Logo } from "@/components/logo";
 import { Field } from "@/components/ui";
+import { isDesktop } from "@/lib/config";
+import { needsSetup } from "@/services/desktop";
+import { getState } from "@/services/nodes";
 import { getUser } from "@/lib/auth";
 
 export const metadata: Metadata = { title: "تسجيل الدخول" };
 
+export const dynamic = "force-dynamic";
 export default async function Login() {
+  if (await needsSetup() || (isDesktop() && (await getState("boot")))) redirect("/setup");
   if (await getUser()) redirect("/");
   return (
     <main className="grid min-h-dvh content-start md:grid-cols-[1fr_minmax(24rem,34rem)] md:content-stretch">
@@ -26,7 +31,7 @@ export default async function Login() {
           <Field label="اسم الدخول"><input name="username" className="input" dir="ltr" autoComplete="username" autoCapitalize="none" required /></Field>
           <Field label="كلمة السر"><input name="password" type="password" className="input" dir="ltr" autoComplete="current-password" required /></Field>
         </ActionForm>
-        {!process.env.VERCEL && !process.env.DATABASE_URL && (
+        {!process.env.VERCEL && !isDesktop() && !process.env.DATABASE_URL && (
           <div className="mt-8 border-t border-line pt-4 text-muted">
             <p>حسابات التجربة على جهازك، كلمة السر لكلهم <b dir="ltr" className="text-ink">asala123</b></p>
             <ul className="mt-1 grid grid-cols-2 gap-x-4">{[["wael", "المالك"], ["mohaseb", "المحاسب"], ["cashier", "كاشير"], ["makhzan", "أمين مخزن"]].map(([u, r]) => <li key={u}><b dir="ltr" className="text-ink">{u}</b> {r}</li>)}</ul>

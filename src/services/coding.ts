@@ -6,7 +6,7 @@ import { autoCode, autoSizeCode, clean, cleanSize, makeSku, norm, styleCode, STY
 import { UserError } from "@/lib/form";
 
 /** أرقام جديدة من عداد الجدول، عشان الكود والباركود يتكتبوا مع الصف من أول مرة */
-export async function newIds(tx: Tx, table: "variants" | "products" | "suppliers", n: number) {
+export async function newIds(tx: Tx, table: "variants" | "products" | "suppliers" | "customers", n: number) {
   if (!n) return [];
   return (await rows<{ id: number }>(sql`select nextval(pg_get_serial_sequence(${table}, 'id'))::int id from generate_series(1, ${n}::int)`, tx)).map((r) => r.id);
 }

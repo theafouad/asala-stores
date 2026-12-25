@@ -15,6 +15,13 @@
       "when": 1798092829517,
       "tag": "0001_suppliers_coding",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798206289986,
+      "tag": "0002_branches_sync",
+      "breakpoints": true
     }
   ]
 }

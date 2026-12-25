@@ -77,7 +77,7 @@
   [dir="rtl"] .lace-side { transform: scaleX(-1); }
   .lace-bottom { height: 10px; background: radial-gradient(circle at 9px 0, transparent 2px, var(--lace, #fff) 2.4px 8.6px, transparent 9px) 0 0 / 18px 10px repeat-x; }
 
-  .nav a { display: block; padding: .16rem .8rem; border-radius: .4rem; color: #ecd9e2; }
+  .nav a { display: block; padding: .1rem .8rem; border-radius: .4rem; color: #ecd9e2; }
   .nav a:hover { background: #ffffff14; color: #fff; }
   .nav a[aria-current] { background: #fff; color: var(--color-wine-deep); font-weight: 600; }
   .nav :focus-visible { outline-color: #fff; }

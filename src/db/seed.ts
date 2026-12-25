@@ -6,6 +6,7 @@ import { internalBarcode } from "@/lib/barcode";
 import { CATEGORY_CODES, COLORS, makeSku, SIZES, styleCode } from "@/lib/coding";
 import { computeDiscount, refundFor, type DiscountRule } from "@/lib/discount";
 import { addDays, today, TZ } from "@/lib/format";
+import { DEFAULT_HOURS, shiftFor } from "@/lib/hours";
 import { hashPassword } from "@/lib/password";
 import { DEFAULT_ROLES } from "@/lib/permissions";
 import { lateness } from "@/services/hr";
@@ -83,6 +84,7 @@ export async function seedDemo(db: DB, password: string) {
       for (let i = 0; i < data.length; i += 400) await tx.insert(table).values(data.slice(i, i + 400) as never);
     };
     const roles = await seedRoles(tx);
+    const [{ id: B }] = await tx.select().from(t.branches).limit(1);
     const START = addDays(T, -91), opened = cairo(START, 9, 0);
 
     /* العمال */
@@ -93,11 +95,11 @@ export async function seedDemo(db: DB, password: string) {
       ["عم حسن إبراهيم", "01000000107", "عامل نظافة", 3800, "09:00", "17:00", 5],
     ];
     const emps = await tx.insert(t.employees).values(EMP.map(([name, phone, jobTitle, salary, shiftStart, shiftEnd, weeklyOff], i) => ({
-      name, phone, jobTitle, salary: salary * 100, shiftStart, shiftEnd, weeklyOff, hireDate: addDays(T, -900 + i * 110), createdAt: opened,
+      name, phone, jobTitle, salary: salary * 100, shiftStart, shiftEnd, weeklyOff, branchId: B, hireDate: addDays(T, -900 + i * 110), createdAt: opened,
     }))).returning();
     const passwordHash = await hashPassword(password);
     const users = await tx.insert(t.users).values(DEMO_USERS.map(([username, name, role]) => ({
-      username, name, passwordHash, roleId: roles.find((x) => x.key === role)!.id, employeeId: emps.find((e) => e.name === name)?.id ?? null,
+      username, name, passwordHash, roleId: roles.find((x) => x.key === role)!.id, employeeId: emps.find((e) => e.name === name)?.id ?? null, branchId: role === "cashier" || role === "warehouse" ? B : null,
     }))).returning();
     const uid = (n: string) => users.find((u) => u.username === n)!.id;
 
@@ -120,11 +122,11 @@ export async function seedDemo(db: DB, password: string) {
         if (leaves.some((l) => l.employeeId === e.id && l.status === "approved" && l.fromDay <= day && l.toDay >= day)) return;
         const roll = r();
         if (d < 0 && roll < 0.02) return; // غياب
-        const [h, m] = e.shiftStart.split(":").map(Number), [oh, om] = e.shiftEnd.split(":").map(Number);
+        const sh = shiftFor(e, day, DEFAULT_HOURS), [h, m] = sh.start.split(":").map(Number), [oh, om] = sh.end.split(":").map(Number);
         const delay = roll < 0.12 + (i === 4 ? 0.12 : 0) ? between(18, 70) : between(-12, 12);
-        const checkIn = cairo(day, h, m + delay), checkOut = cairo(day, oh, om + between(-3, 25));
+        const checkIn = cairo(day, h, m + delay), stay = between(-3, 25), checkOut = cairo(day, oh, om + stay);
         if (checkIn > now) return;
-        att.push({ employeeId: e.id, day, checkIn, checkOut: checkOut > now ? null : checkOut, lateMinutes: lateness(checkIn, cairo(day, h, m), 15) });
+        att.push({ employeeId: e.id, day, checkIn, checkOut: checkOut > now ? null : checkOut, lateMinutes: lateness(checkIn, cairo(day, h, m), 15), overtimeMinutes: checkOut > now ? 0 : Math.max(0, stay) });
       });
     }
     await bulk(t.attendance, att);
@@ -153,11 +155,14 @@ export async function seedDemo(db: DB, password: string) {
     await bulk(t.variants, vars);
 
     /* الأماكن والرفوف */
-    const [shop, store] = await tx.insert(t.locations).values([{ name: "المحل", sellPriority: 1 }, { name: "المخزن", sellPriority: 2 }]).returning();
+    const [shop, store] = await tx.insert(t.locations).values([{ name: "المحل", sellPriority: 1, branchId: B }, { name: "المخزن", sellPriority: 2, branchId: B }]).returning();
+    // فرع تاني فاضي عشان تجرب التحويل والجرد وربط جهاز
+    const [b2] = await tx.insert(t.branches).values({ name: "فرع 2" }).returning();
+    const [shop2] = await tx.insert(t.locations).values({ name: "محل فرع 2", sellPriority: 3, branchId: b2.id }).returning();
     const rack = (locationId: number, name: string, levels: number, slots: number, capacity: number) =>
       Array.from({ length: levels * slots }, (_, i) => ({ locationId, rack: name, level: Math.floor(i / slots) + 1, slot: (i % slots) + 1, code: `${name}-${Math.floor(i / slots) + 1}-${(i % slots) + 1}`, capacity }));
     const shelves = await tx.insert(t.shelves).values([
-      ...rack(shop.id, "A", 4, 4, 90), ...rack(shop.id, "B", 4, 4, 90), ...rack(store.id, "C", 4, 5, 160), ...rack(store.id, "D", 4, 5, 160),
+      ...rack(shop.id, "A", 4, 4, 90), ...rack(shop.id, "B", 4, 4, 90), ...rack(store.id, "C", 4, 5, 160), ...rack(store.id, "D", 4, 5, 160), ...rack(shop2.id, "E", 3, 4, 90),
     ]).returning();
     const shopShelves = shelves.filter((s) => s.locationId === shop.id), storeShelves = shelves.filter((s) => s.locationId === store.id);
     const home = new Map(prods.map((p, i) => [p.id, { shop: shopShelves[i].id, store: storeShelves[i].id }]));
@@ -212,7 +217,7 @@ export async function seedDemo(db: DB, password: string) {
           }
           items.push(it);
         });
-        sales.push({ id, requestKey: `demo-sale-${id}`, customerId: customer?.id ?? null, userId, subtotal, discount: disc?.d.total ?? 0, discountId: disc?.x.id ?? null, discountName: disc?.x.name ?? null, total, refunded, payment: weighted(["cash", "card", "instapay", "wallet"], (x) => ({ cash: 62, card: 16, instapay: 16, wallet: 6 })[x]!), createdAt: at });
+        sales.push({ id, requestKey: `demo-sale-${id}`, customerId: customer?.id ?? null, userId, branchId: B, subtotal, discount: disc?.d.total ?? 0, discountId: disc?.x.id ?? null, discountName: disc?.x.name ?? null, total, refunded, payment: weighted(["cash", "card", "instapay", "wallet"], (x) => ({ cash: 62, card: 16, instapay: 16, wallet: 6 })[x]!), createdAt: at });
       }
     }
     /* رصيد أول المدة = المباع + المتبقي، فالحركات تطابق الرصيد بالظبط */

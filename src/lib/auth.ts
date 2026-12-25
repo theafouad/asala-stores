@@ -6,7 +6,8 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { db } from "@/db";
 import { roles, sessions, users } from "@/db/schema";
-import { ALL_PERMISSIONS, can, type CurrentUser, type Permission } from "./permissions";
+import { thisNode } from "@/services/nodes";
+import { ALL_PERMISSIONS, can, CLOUD_ONLY, type CurrentUser, type Permission } from "./permissions";
 
 const COOKIE = "asala_session";
 const DAYS = 14;
@@ -33,7 +34,7 @@ export const getUser = cache(async (): Promise<CurrentUser | null> => {
   if (!token) return null;
   const [u] = await db
     .select({
-      id: users.id, name: users.name, username: users.username, roleId: users.roleId, employeeId: users.employeeId,
+      id: users.id, name: users.name, username: users.username, roleId: users.roleId, employeeId: users.employeeId, branchId: users.branchId,
       roleKey: roles.key, roleName: roles.name, permissions: roles.permissions,
     })
     .from(sessions)
@@ -41,7 +42,9 @@ export const getUser = cache(async (): Promise<CurrentUser | null> => {
     .innerJoin(roles, eq(roles.id, users.roleId))
     .where(and(eq(sessions.tokenHash, sha(token)), gt(sessions.expiresAt, new Date()), eq(users.active, true)));
   if (!u) return null;
-  return { ...u, permissions: u.roleKey === "owner" ? ALL_PERMISSIONS : (u.permissions as Permission[]) };
+  const all = u.roleKey === "owner" ? ALL_PERMISSIONS : (u.permissions as Permission[]), node = await thisNode();
+  if (!node) return { ...u, permissions: all };
+  return { ...u, branchId: node.branchId, permissions: all.filter((p) => !CLOUD_ONLY.includes(p)) };
 });
 
 export async function requireUser() {

@@ -6,9 +6,9 @@ import { call, Swatch, toast } from "@/components/client";
 import { Color } from "@/components/ui";
 import { norm as baseNorm } from "@/lib/coding";
 import { computeDiscount, type DiscountRule } from "@/lib/discount";
-import { egp, PAYMENTS } from "@/lib/format";
+import { docNo, egp, PAYMENTS } from "@/lib/format";
 
-export type PosItem = { id: number; productId: number; categoryId: number; category: string; name: string; size: string; color: string; sku: string; barcode: string; price: number; qty: number; place: string };
+export type PosItem = { id: number; productId: number; categoryId: number; category: string; name: string; size: string; color: string; sku: string; barcode: string; price: number; qty: number; place: string; away: string };
 type Customer = { id: number; name: string; phone: string | null };
 type Pay = keyof typeof PAYMENTS;
 
@@ -16,7 +16,7 @@ type Pay = keyof typeof PAYMENTS;
 const norm = (s: string) => baseNorm(s).replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
 const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join(""));
 
-export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; discounts: DiscountRule[]; canAddCustomer: boolean }) {
+export function Pos({ items, discounts, canAddCustomer, branch, picker, canCredit }: { branch: { id: number; name: string }; picker: React.ReactNode; canCredit: boolean; items: PosItem[]; discounts: DiscountRule[]; canAddCustomer: boolean }) {
   const [q, setQ] = useState(""), dq = useDeferredValue(q);
   const [cat, setCat] = useState<number | null>(null);
   const [open, setOpen] = useState<number | null>(null);
@@ -26,7 +26,7 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
   const [pay, setPay] = useState<Pay>("cash");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [done, setDone] = useState<{ id: number; total: number } | null>(null);
-  const [cash, setCash] = useState("");
+  const [cash, setCash] = useState(""), [onAccount, setOnAccount] = useState(false);
   const key = useRef(""), search = useRef<HTMLInputElement>(null);
 
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
@@ -48,10 +48,11 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
   const options = discounts.map((d) => ({ d, off: computeDiscount(d, lines, customer?.id ?? null).total })).filter((o) => o.off > 0);
   const chosen = options.find((o) => o.d.id === discountId), off = chosen?.off ?? 0, total = subtotal - off;
   const over = lines.some((l) => l.qty > l.stock);
-  const change = Math.round(Number(norm(cash)) * 100) - total;
+  const paid = cash.trim() ? Math.round(Number(norm(cash)) * 100) : NaN, change = paid - total;
+  const credit = onAccount ? Math.min(total, Math.max(0, total - (Number.isFinite(paid) ? paid : 0))) : 0;
 
   // أي تغيير في الفاتورة = طلب جديد، وإعادة المحاولة بنفس الفاتورة = نفس المفتاح
-  const signature = JSON.stringify([[...cart], customer?.id, chosen?.d.id, pay, total]);
+  const signature = JSON.stringify([[...cart], customer?.id, chosen?.d.id, pay, total, credit]);
   useEffect(() => { key.current = newKey(); setError(""); }, [signature]);
 
   function add(i: PosItem, n = 1) {
@@ -71,18 +72,18 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
   async function submit() {
     if (busy) return;
     setBusy(true); setError("");
-    const r = await call(() => sell({ key: key.current, items: lines.map((l) => ({ variantId: l.id, qty: l.qty })), customerId: customer?.id ?? null, discountId: chosen?.d.id ?? null, payment: pay, expectedTotal: total }));
+    const r = await call(() => sell({ key: key.current, items: lines.map((l) => ({ variantId: l.id, qty: l.qty })), customerId: customer?.id ?? null, discountId: chosen?.d.id ?? null, payment: pay, expectedTotal: total, branchId: branch.id, credit }));
     setBusy(false);
     if (!r.ok) return setError(r.error);
     setDone({ id: r.id!, total });
-    setCart(new Map()); setCustomer(null); setDiscountId(null); setPay("cash"); setCash(""); setOpen(null); setQ("");
+    setCart(new Map()); setCustomer(null); setDiscountId(null); setPay("cash"); setCash(""); setOnAccount(false); setOpen(null); setQ("");
     search.current?.focus();
   }
 
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[1fr_23rem]">
       <section className="min-w-0">
-        <h1 className="mb-3">بيع جديد</h1>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h1>بيع جديد <span className="font-sans text-base font-normal text-muted">{branch.name}</span></h1>{picker}</div>
         <input ref={search} autoFocus className="input min-h-12 text-lg" type="search" aria-label="بحث أو مسح باركود" placeholder="امسح الباركود أو اكتب اسم الصنف أو كوده" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onScan} />
         <div className="my-3 flex gap-2 overflow-x-auto pb-1">
           {[[null, "الكل"] as const, ...cats].map(([id, name]) => (
@@ -90,7 +91,7 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
           ))}
         </div>
         <ul className="panel divide-y divide-line">
-          {shown.map((p) => {
+          {shown.slice(0, 60).map((p) => {
             const isOpen = open === p.id || shown.length === 1, stock = p.list.reduce((s, i) => s + i.qty, 0);
             const sizes = [...new Set(p.list.map((i) => i.size))], colors = [...new Set(p.list.map((i) => i.color))];
             return (
@@ -109,7 +110,7 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
                           {sizes.map((s) => {
                             const i = p.list.find((x) => x.size === s && x.color === c), n = i ? cart.get(i.id) ?? 0 : 0;
                             return <td key={s}>{i && (
-                              <button type="button" title={`${i.sku}، ${i.place || "مفيش رصيد"}`} disabled={!i.qty} onClick={() => add(i)} aria-label={`أضف ${p.name} ${s} ${c}، المتاح ${i.qty}`}
+                              <button type="button" title={`${i.sku}، ${i.place || "مفيش رصيد هنا"}${i.away ? `. في فروع تانية: ${i.away}` : ""}`} disabled={!i.qty} onClick={() => add(i)} aria-label={`أضف ${p.name} ${s} ${c}، المتاح ${i.qty}`}
                                 className={`n h-11 min-w-14 rounded-md border px-2 disabled:border-dashed disabled:bg-ground disabled:text-muted ${n ? "border-wine bg-wine-soft font-semibold text-wine" : "border-[#cfc4cb] bg-white enabled:hover:border-wine"}`}>
                                 {i.qty ? (n ? `${n} / ${i.qty}` : i.qty) : "0"}
                               </button>)}</td>;
@@ -117,11 +118,13 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
                       ))}</tbody>
                     </table>
                     <p className="mt-1 text-[.85rem] text-muted">الرقم هو المتاح. اضغط عليه عشان تضيف قطعة.</p>
+                    {p.list.some((i) => !i.qty && i.away) && <ul className="mt-1 text-[.87rem]">{p.list.filter((i) => !i.qty && i.away).slice(0, 6).map((i) => <li key={i.id}>{i.size} {i.color}: موجود في {i.away}</li>)}</ul>}
                   </div>
                 )}
               </li>
             );
           })}
+          {shown.length > 60 && <li className="px-4 py-3 text-center text-muted">فيه {shown.length - 60} منتج كمان. اكتب جزء من الاسم أو امسح الباركود.</li>}
           {!shown.length && <li className="px-4 py-8 text-center text-muted">مفيش صنف بالاسم ده. جرّب كلمة تانية أو قسم تاني.</li>}
         </ul>
       </section>
@@ -129,7 +132,7 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
       <aside className="lg:sticky lg:top-6" style={{ "--lace": "#fff" } as React.CSSProperties}>
         <div className="rounded-t-lg bg-white px-4 pt-4 pb-3">
           <h2 className="mb-2">الفاتورة</h2>
-          {done && <p role="status" className="mb-3 rounded-md bg-good-soft px-3 py-2 text-good">فاتورة {done.id} اتسجلت، {egp(done.total)}. <Link className="font-semibold underline" href={`/sales/${done.id}`}>اطبعها</Link></p>}
+          {done && <p role="status" className="mb-3 rounded-md bg-good-soft px-3 py-2 text-good">فاتورة {docNo(done.id)} اتسجلت، {egp(done.total)}. <Link className="font-semibold underline" href={`/sales/${done.id}`}>اطبعها</Link></p>}
           {!lines.length ? !done && <p className="py-6 text-center text-muted">امسح باركود أو اختار صنف عشان تبدأ</p> : (
             <ul className="max-h-[38vh] divide-y divide-line overflow-y-auto">
               {lines.map((l) => (
@@ -158,13 +161,15 @@ export function Pos({ items, discounts, canAddCustomer }: { items: PosItem[]; di
             <fieldset className="grid grid-cols-4 gap-1"><legend className="mb-1 text-[.87rem] font-medium">الدفع</legend>
               {(Object.keys(PAYMENTS) as Pay[]).map((p) => <button key={p} type="button" aria-pressed={pay === p} onClick={() => setPay(p)} className={`btn btn-sm px-1 ${pay === p ? "" : "btn-2"}`}>{PAYMENTS[p]}</button>)}
             </fieldset>
-            {pay === "cash" && lines.length > 0 && <label className="flex items-center gap-2"><span className="flex-none">المدفوع</span><input className="input n" inputMode="decimal" value={cash} onChange={(e) => setCash(e.target.value)} />{cash && Number.isFinite(change) && <b className={`n flex-none ${change < 0 ? "text-bad" : ""}`}>{change < 0 ? "ناقص" : "الباقي"} {egp(Math.abs(change))}</b>}</label>}
+            {canCredit && lines.length > 0 && <label className="check"><input type="checkbox" checked={onAccount} disabled={!customer} onChange={(e) => setOnAccount(e.target.checked)} />الباقي آجل على العميل{!customer && <span className="text-[.85rem] text-muted">(اختار العميل الأول)</span>}</label>}
+            {(pay === "cash" || onAccount) && lines.length > 0 && <label className="flex items-center gap-2"><span className="flex-none">المدفوع</span><input className="input n" inputMode="decimal" value={cash} onChange={(e) => setCash(e.target.value)} />{!onAccount && cash && Number.isFinite(change) && <b className={`n flex-none ${change < 0 ? "text-bad" : ""}`}>{change < 0 ? "ناقص" : "الباقي"} {egp(Math.abs(change))}</b>}</label>}
             <dl className="n grid grid-cols-[1fr_auto] gap-y-1">
               {off > 0 && <><dt>قبل الخصم</dt><dd>{egp(subtotal)}</dd><dt>الخصم</dt><dd>{egp(-off)}</dd></>}
               <dt className="font-head text-lg font-semibold">الإجمالي</dt><dd className="font-head text-lg font-semibold">{egp(total)}</dd>
             </dl>
+            {credit > 0 && <p className="flex justify-between rounded-md bg-warn-soft px-3 py-2 text-warn"><span>هيتسجل على {customer?.name}</span><b className="n">{egp(credit)}</b></p>}
             {error && <p role="alert" className="rounded-md bg-bad-soft px-3 py-2 text-bad">{error}</p>}
-            <button type="button" className="btn min-h-12 text-lg" disabled={!lines.length || busy || over} onClick={submit}>{busy ? "بيسجل…" : "تسجيل البيع"}</button>
+            <button type="button" className="btn min-h-12 text-lg" disabled={!lines.length || busy || over || (onAccount && !customer)} onClick={submit}>{busy ? "بيسجل…" : "تسجيل البيع"}</button>
           </div>
         </div>
         <div className="lace-bottom" />

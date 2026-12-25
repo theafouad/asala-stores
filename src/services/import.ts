@@ -3,17 +3,18 @@ import { db, rows } from "@/db";
 import * as t from "@/db/schema";
 import { internalBarcode } from "@/lib/barcode";
 import { clean, cleanSize, makeSku, norm, styleCode, STYLE_RE } from "@/lib/coding";
-import { isDay } from "@/lib/form";
+import { isDay, UserError } from "@/lib/form";
 import { addDays, today, WEEKDAYS } from "@/lib/format";
 import { can, type CurrentUser, type Permission } from "@/lib/permissions";
 import { writeXlsx, type Cell, type Column, type OutSheet, type SheetData } from "@/lib/xlsx";
 import { createCategoryRow, newIds, resolveColors, resolveSizes } from "./coding";
 import { audit } from "./core";
+import { assertOwns, shelfOwners } from "./nodes";
 import { setOpening } from "./suppliers";
 
 /* ---------- تعريف الشيت القياسي ---------- */
 type Col = Column & { key: string };
-type Def = { key: "suppliers" | "customers" | "shelves" | "items" | "employees"; name: string; needs: Permission[]; columns: Col[] };
+type Def = { key: "suppliers" | "customers" | "shelves" | "items" | "balances" | "employees"; name: string; needs: Permission[]; columns: Col[] };
 export const SHEETS: Def[] = [
   { key: "suppliers", name: "الموردين", needs: ["suppliers.manage"], columns: [
     { key: "name", title: "اسم المورد", width: 28, required: true },
@@ -21,12 +22,14 @@ export const SHEETS: Def[] = [
     { key: "contact", title: "الشخص المسؤول", width: 20 }, { key: "phone", title: "التليفون", width: 16 }, { key: "address", title: "العنوان", width: 30 },
     { key: "taxNo", title: "الرقم الضريبي", width: 18 },
     { key: "opening", title: "رصيد افتتاحي", width: 15, format: "money", help: "المبلغ اللي علينا للمورد قبل بداية النظام، بالجنيه. بيتسجل مرة واحدة بس" },
-    { key: "notes", title: "ملاحظات", width: 30 }] },
+    { key: "notes", title: "ملاحظات", width: 30 }, { key: "legacy", title: "الكود القديم", width: 14, help: "كوده في البرنامج القديم، للربط بس" }] },
   { key: "customers", name: "العملاء", needs: ["customers.manage"], columns: [
     { key: "name", title: "اسم العميل", width: 28, required: true },
-    { key: "phone", title: "التليفون", width: 16, help: "التليفون هو اللي بيميز العميل. نفس الرقم = نفس العميل" }, { key: "notes", title: "ملاحظات", width: 40 }] },
+    { key: "phone", title: "التليفون", width: 16, help: "التليفون هو اللي بيميز العميل. نفس الرقم = نفس العميل" },
+    { key: "opening", title: "رصيد افتتاحي", width: 15, format: "money", help: "الفلوس اللي على العميل لينا قبل بداية النظام. بيتسجل مرة واحدة بس" }, { key: "notes", title: "ملاحظات", width: 40 }, { key: "legacy", title: "الكود القديم", width: 14, help: "كوده في البرنامج القديم، للربط بس" }] },
   { key: "shelves", name: "الرفوف", needs: ["stock.manage"], columns: [
     { key: "location", title: "المكان", width: 18, required: true, list: "الأماكن", help: "المحل أو المخزن. المكان الجديد بيتضاف لوحده" },
+    { key: "branch", title: "الفرع", width: 18, list: "الفروع", help: "الفرع اللي المكان تبعه. لو فاضي = أول فرع. الفرع الجديد بيتضاف لوحده" },
     { key: "rack", title: "الاستاند", width: 12, required: true, help: "حرف أو كلمة إنجليزي قصيرة، زي A" },
     { key: "level", title: "الدور", width: 10, required: true, format: "int" }, { key: "slot", title: "الخانة", width: 10, required: true, format: "int" },
     { key: "capacity", title: "السعة", width: 10, format: "int", help: "عدد القطع. لو فاضي = 90" }] },
@@ -40,7 +43,12 @@ export const SHEETS: Def[] = [
     { key: "shelf", title: "الرف", width: 12, list: "الرفوف", help: "كود الرف زي A-1-2. لازم يكون موجود في النظام أو في شيت الرفوف" },
     { key: "qty", title: "الكمية الافتتاحية", width: 15, format: "int", help: "رصيد أول المدة. بيتسجل للصنف اللي مالوش أي حركة قبل كده بس" },
     { key: "supplier", title: "المورد", width: 22, list: "الموردين" }, { key: "supplierRef", title: "كود المورد للصنف", width: 16 },
-    { key: "style", title: "كود الموديل", width: 15, help: "اختياري. لو سبته فاضي النظام يولّده: BRA-0001" }] },
+    { key: "style", title: "كود الموديل", width: 15, help: "اختياري. لو سبته فاضي النظام يولّده: BRA-0001" }, { key: "legacy", title: "الكود القديم", width: 14, help: "كود الصنف في البرنامج القديم، عشان نربط بيه الأرصدة والفواتير القديمة" }] },
+  { key: "balances", name: "الأرصدة", needs: ["products.manage", "stock.manage"], columns: [
+    { key: "item", title: "الصنف", width: 24, required: true, help: "الباركود، أو كود الصنف، أو الكود القديم" },
+    { key: "location", title: "المكان", width: 18, required: true, list: "الأماكن", help: "المحل أو المخزن. المكان الجديد بيتضاف كفرع لوحده" },
+    { key: "shelf", title: "الرف", width: 12, list: "الرفوف", help: "اختياري. لو فاضي بيتحط على أول رف في المكان" },
+    { key: "qty", title: "الكمية", width: 12, required: true, format: "int", help: "بتتسجل مرة واحدة للصنف في كل مكان. بعدها استخدم الجرد" }] },
   { key: "employees", name: "العمال", needs: ["hr.manage", "payroll.manage"], columns: [
     { key: "name", title: "اسم العامل", width: 26, required: true }, { key: "jobTitle", title: "الوظيفة", width: 18, required: true }, { key: "phone", title: "التليفون", width: 16 },
     { key: "salary", title: "المرتب الشهري", width: 14, required: true, format: "money" },
@@ -53,16 +61,19 @@ const visible = (u: CurrentUser, d: Def) => d.columns.filter((c) => c.key !== "c
 
 /* ---------- التنزيل ---------- */
 export async function buildTemplate(user: CurrentUser, withData: boolean) {
+  const brs = await db.select().from(t.branches).orderBy(t.branches.id);
   const [cats, colors, sizes, sups, shelves, locs] = await Promise.all([
     db.select().from(t.categories).orderBy(t.categories.name), db.select().from(t.colors).orderBy(t.colors.name), db.select().from(t.sizes).orderBy(t.sizes.sort, t.sizes.name),
     db.select().from(t.suppliers).orderBy(t.suppliers.name), db.select().from(t.shelves).orderBy(t.shelves.code), db.select().from(t.locations).orderBy(t.locations.sellPriority),
   ]);
   const data: Record<Def["key"], () => Promise<Record<string, string | number | null>[]>> = {
-    suppliers: () => rows(sql`select s.name, s.code, s.contact, s.phone, s.address, s.tax_no "taxNo", s.notes, (select amount / 100.0::float8 from supplier_entries e where e.supplier_id = s.id and e.type = 'opening') opening from suppliers s order by s.id`),
-    customers: () => rows(sql`select name, phone, notes from customers order by id`),
-    shelves: () => rows(sql`select l.name as location, sh.rack, sh.level, sh.slot, sh.capacity from shelves sh join locations l on l.id = sh.location_id order by l.sell_priority, sh.rack, sh.level, sh.slot`),
+    suppliers: () => rows(sql`select s.name, s.code, s.contact, s.phone, s.address, s.tax_no "taxNo", s.notes, s.legacy_code legacy, (select amount / 100.0::float8 from supplier_entries e where e.supplier_id = s.id and e.type = 'opening') opening from suppliers s order by s.id`),
+    customers: () => rows(sql`select c.name, c.phone, c.notes, c.legacy_code legacy, (select amount / 100.0::float8 from customer_entries e where e.customer_id = c.id and e.type = 'opening') opening from customers c order by c.id`),
+    shelves: () => rows(sql`select l.name as location, b.name branch, sh.rack, sh.level, sh.slot, sh.capacity from shelves sh join locations l on l.id = sh.location_id join branches b on b.id = l.branch_id order by l.sell_priority, sh.rack, sh.level, sh.slot`),
+    // الأرصدة الحالية مابتنزلش في شيت التعديل: تعديل الرصيد بالجرد بس
+    balances: async () => [],
     // الكمية مابتتنزلش: الشيت للبيانات الأساسية، والأرصدة ليها «تصدير» لوحدها
-    items: () => rows(sql`select p.name, c.name category, v.size, v.color, p.price / 100.0::float8 price, p.cost / 100.0::float8 as cost, p.min_stock "minStock", v.barcode, s.name supplier, p.supplier_ref "supplierRef", p.code as style
+    items: () => rows(sql`select p.name, c.name category, v.size, v.color, p.price / 100.0::float8 price, p.cost / 100.0::float8 as cost, p.min_stock "minStock", v.barcode, s.name supplier, p.supplier_ref "supplierRef", p.code as style, v.legacy_code legacy
       from variants v join products p on p.id = v.product_id join categories c on c.id = p.category_id left join suppliers s on s.id = p.supplier_id left join colors k on k.name = v.color left join sizes z on z.name = v.size order by p.code, v.color, z.sort, v.id`),
     employees: async () => (await rows<Record<string, string | number>>(sql`select name, job_title "jobTitle", phone, salary / 100.0::float8 salary, hire_date::text "hireDate", to_char(shift_start, 'HH24:MI') "shiftStart", to_char(shift_end, 'HH24:MI') "shiftEnd", weekly_off "weeklyOff", annual_leave "annualLeave" from employees where left_on is null order by id`)).map((e) => ({ ...e, weeklyOff: WEEKDAYS[Number(e.weeklyOff)] })),
   };
@@ -83,7 +94,7 @@ export async function buildTemplate(user: CurrentUser, withData: boolean) {
   }
   return writeXlsx(sheets, {
     الأقسام: cats.map((c) => c.name), الألوان: colors.map((c) => c.name), المقاسات: sizes.map((c) => c.name), الموردين: sups.map((s) => s.name),
-    الرفوف: shelves.map((s) => s.code), الأماكن: locs.length ? locs.map((l) => l.name) : ["المحل", "المخزن"], الأيام: WEEKDAYS,
+    الرفوف: shelves.map((s) => s.code), الأماكن: locs.length ? locs.map((l) => l.name) : ["المحل", "المخزن"], الأيام: WEEKDAYS, الفروع: brs.map((b) => b.name),
   });
 }
 
@@ -94,7 +105,7 @@ type Row = { n: number; v: Record<string, Cell> };
 
 const str = (c: Cell | undefined) => (c === null || c === undefined ? "" : c instanceof Date ? c.toISOString().slice(0, 10) : clean(String(c)));
 const digits = (s: string) => s.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d))).replace(/٫/g, ".").replace(/[٬,]/g, "");
-const LIMIT = 5000;
+const LIMIT = 60_000;
 const DAY_ALIAS: Record<string, string> = { الاتنين: "الاثنين", التلات: "الثلاثاء", التلاتاء: "الثلاثاء", الاربع: "الاربعاء", الحد: "الاحد" };
 
 class Reader {
@@ -176,6 +187,7 @@ async function bulk<T>(list: T[], fn: (part: T[]) => Promise<unknown>) { for (le
 export async function importWorkbook(user: CurrentUser, book: SheetData[], apply: boolean): Promise<Report> {
   return db.transaction(async (tx) => {
     if (apply) await tx.execute(sql`select pg_advisory_xact_lock(727273)`);
+    await tx.execute(sql`set local statement_timeout = 0`);
     const report: Report = { sheets: [], errors: [], warnings: [], notes: [], openingQty: 0 };
     const todo: (() => Promise<void>)[] = [], input = new Map<Def["key"], Row[]>();
     for (const s of book) {
@@ -193,6 +205,10 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
       return { list: list ?? [], rd, count, end: () => { report.errors.push(...rd.errors); report.warnings.push(...rd.warnings); } };
     };
 
+    /** أرصدة أول المدة لازم تتسجل قبل ما الفرع يتربط بجهازه */
+    const assertShelves = async (ids: number[]) => { const o = await shelfOwners(ids, tx); for (const x of o.values()) if (x.node) await assertOwns(x.branch, tx); };
+    const newItems = new Set<string>(); // باركود وكود قديم لأصناف جديدة في نفس الملف
+
     /* الموردين */
     const supRows = await tx.select().from(t.suppliers), supByName = new Map(supRows.map((s) => [norm(s.name), s])), supByCode = new Map(supRows.map((s) => [s.code, s]));
     const newSuppliers = new Set<string>();
@@ -202,7 +218,7 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
       const add: { v: typeof t.suppliers.$inferInsert; opening: number }[] = [], edit: { id: number; v: object }[] = [], late: { id: number; opening: number }[] = [];
       for (const r of list) {
         const name = rd.need(r, "name", 100), code = rd.text(r, "code", 20)?.toUpperCase(), phone = rd.phone(r), opening = rd.money(r, "opening") ?? 0;
-        const rest = { contact: rd.text(r, "contact"), phone, address: rd.text(r, "address"), taxNo: rd.text(r, "taxNo", 40), notes: rd.text(r, "notes", 500) };
+        const rest = { contact: rd.text(r, "contact"), phone, address: rd.text(r, "address"), taxNo: rd.text(r, "taxNo", 40), notes: rd.text(r, "notes", 500), legacyCode: rd.text(r, "legacy", 60) };
         if (!name) continue;
         if (seen.has(norm(name))) { rd.fail(r, "name", "المورد مكرر في الشيت"); continue; }
         seen.add(norm(name));
@@ -246,31 +262,40 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
     {
       const { list, rd, count, end } = start("customers"), all = list.length ? await tx.select().from(t.customers) : [];
       const byPhone = new Map(all.filter((c) => c.phone).map((c) => [c.phone!, c])), byName = new Map(all.filter((c) => !c.phone).map((c) => [norm(c.name), c])), seen = new Set<string>();
-      const add: (typeof t.customers.$inferInsert)[] = [], edit: { id: number; v: object }[] = [];
+      const openedC = new Set(list.length ? (await tx.select({ id: t.customerEntries.customerId }).from(t.customerEntries).where(eq(t.customerEntries.type, "opening"))).map((x) => x.id) : []), lateC: { id: number; opening: number }[] = [];
+      const add: (typeof t.customers.$inferInsert & { opening: number })[] = [], edit: { id: number; v: object }[] = [];
       for (const r of list) {
-        const name = rd.need(r, "name", 100), phone = rd.phone(r), notes = rd.text(r, "notes", 500);
+        const name = rd.need(r, "name", 100), phone = rd.phone(r), notes = rd.text(r, "notes", 500), legacyCode = rd.text(r, "legacy", 60), opening = rd.money(r, "opening") ?? 0;
         if (!name || (str(r.v.phone) && !phone)) continue;
         const id = phone ?? `n:${norm(name)}`;
         if (seen.has(id)) { rd.fail(r, phone ? "phone" : "name", phone ? "رقم التليفون مكرر في الشيت" : "عميل بنفس الاسم مكرر ومن غير تليفون"); continue; }
         seen.add(id);
         const old = phone ? byPhone.get(phone) : byName.get(norm(name));
         if (old) {
-          const v = changed(old, { name, notes });
-          if (Object.keys(v).length) { edit.push({ id: old.id, v }); count.update++; } else count.same++;
-        } else { add.push({ name, phone: phone ?? null, notes: notes ?? "" }); count.create++; }
+          const v = changed(old, { name, notes, legacyCode }), late = opening > 0 && !openedC.has(old.id);
+          if (opening && !late) rd.warn(r, "opening", "العميل له رصيد افتتاحي متسجل، فالرقم ده هيتساب");
+          if (late) lateC.push({ id: old.id, opening });
+          if (Object.keys(v).length) edit.push({ id: old.id, v });
+          if (Object.keys(v).length || late) count.update++; else count.same++;
+        } else { add.push({ name, phone: phone ?? null, notes: notes ?? "", legacyCode: legacyCode ?? "", opening }); count.create++; }
       }
       end();
-      todo.push(async () => { await bulk(add, (p) => tx.insert(t.customers).values(p)); for (const e of edit) await tx.update(t.customers).set(e.v).where(eq(t.customers.id, e.id)); });
+      todo.push(async () => {
+        const ids = await newIds(tx, "customers", add.length);
+        await bulk(add.map((a, i) => ({ ...a, id: ids[i] })), (p) => tx.insert(t.customers).values(p.map(({ opening: _, ...c }) => c)));
+        await bulk([...add.flatMap((a, i) => (a.opening ? [{ id: ids[i], opening: a.opening }] : [])), ...lateC], (p) => tx.insert(t.customerEntries).values(p.map((c) => ({ customerId: c.id, type: "opening" as const, amount: c.opening, userId: user.id }))));
+        for (const e of edit) await tx.update(t.customers).set(e.v).where(eq(t.customers.id, e.id)); });
     }
 
     /* الرفوف */
     const shelfRows = await tx.select().from(t.shelves), shelfByCode = new Map(shelfRows.map((s) => [s.code.toUpperCase(), s])), newShelves = new Set<string>();
     {
       const { list, rd, count, end } = start("shelves"), locs = await tx.select().from(t.locations), locByName = new Map(locs.map((l) => [norm(l.name), l])), seen = new Set<string>();
+      const brs = await tx.select().from(t.branches).orderBy(t.branches.id), brByName = new Map(brs.map((b) => [norm(b.name), b])), locBranch = new Map<string, string | undefined>();
       const add: { location: string; rack: string; level: number; slot: number; code: string; capacity: number }[] = [], edit: { id: number; capacity: number }[] = [], owner = new Map<string, string>();
       for (const s of shelfRows) owner.set(s.rack.toUpperCase(), norm(locs.find((l) => l.id === s.locationId)!.name));
       for (const r of list) {
-        const location = rd.need(r, "location", 60), rack = rd.need(r, "rack", 8)?.toUpperCase(), cap = rd.int(r, "capacity", 1, 5000);
+        const location = rd.need(r, "location", 60), branch = rd.text(r, "branch", 60), rack = rd.need(r, "rack", 8)?.toUpperCase(), cap = rd.int(r, "capacity", 1, 5000);
         const level = str(r.v.level) ? rd.int(r, "level", 1, 20) : rd.fail(r, "level", "لازم تتملي"), slot = str(r.v.slot) ? rd.int(r, "slot", 1, 40) : rd.fail(r, "slot", "لازم تتملي");
         if (!location || !rack || !level || !slot) continue;
         const code = `${rack}-${level}-${slot}`;
@@ -278,6 +303,9 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
         seen.add(code);
         if ((owner.get(rack) ?? norm(location)) !== norm(location)) { rd.fail(r, "rack", `استاند ${rack} موجود في مكان تاني. اختار اسم مختلف`); continue; }
         owner.set(rack, norm(location));
+        const cur = locByName.get(norm(location));
+        if (branch && cur && norm(brs.find((b) => b.id === cur.branchId)!.name) !== norm(branch)) { rd.fail(r, "branch", `${location} تبع فرع تاني في النظام`); continue; }
+        if (branch || !locBranch.has(norm(location))) locBranch.set(norm(location), branch);
         const old = shelfByCode.get(code);
         if (old) { if (cap && cap !== old.capacity) { edit.push({ id: old.id, capacity: cap }); count.update++; } else count.same++; }
         else { add.push({ location, rack, level, slot, code, capacity: cap ?? 90 }); newShelves.add(code); count.create++; }
@@ -285,7 +313,9 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
       end();
       todo.push(async () => {
         let priority = Math.max(0, ...locs.map((l) => l.sellPriority));
-        for (const a of add) if (!locByName.has(norm(a.location))) { const [l] = await tx.insert(t.locations).values({ name: a.location, sellPriority: ++priority }).returning(); locByName.set(norm(l.name), l); }
+        for (const a of add) if (!locByName.has(norm(a.location))) { const wanted = locBranch.get(norm(a.location));
+          if (wanted && !brByName.has(norm(wanted))) { const [b] = await tx.insert(t.branches).values({ name: clean(wanted) }).returning(); brByName.set(norm(wanted), b); }
+          const [l] = await tx.insert(t.locations).values({ name: a.location, sellPriority: ++priority, branchId: (wanted ? brByName.get(norm(wanted)) : brs[0])!.id }).returning(); locByName.set(norm(l.name), l); }
         await bulk(add, async (p) => { for (const s of await tx.insert(t.shelves).values(p.map(({ location, ...x }) => ({ ...x, locationId: locByName.get(norm(location))!.id }))).returning()) shelfByCode.set(s.code.toUpperCase(), s); });
         for (const e of edit) await tx.update(t.shelves).set({ capacity: e.capacity }).where(eq(t.shelves.id, e.id));
       });
@@ -303,11 +333,12 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
         const vKey = (pid: number, size: string, color: string) => `${pid}|${norm(size)}|${norm(color)}`;
         const varByKey = new Map(vars.map((v) => [vKey(v.productId, v.size, v.color), v])), varByBar = new Map(vars.map((v) => [v.barcode, v])), moved = new Set(movedRows.map((m) => m.id));
         const knownColors = new Set(colorNames.map((c) => norm(c.name))), knownSizes = new Set(sizeNames.map((c) => norm(c.name))), fresh = { color: new Set<string>(), size: new Set<string>(), cat: new Set<string>() };
-        type Group = { name: string; style?: string; old?: (typeof prods)[number]; first: Row; f: Record<string, string | number | undefined>; items: { size: string; color: string; barcode?: string; shelf?: string; qty: number; old?: (typeof vars)[number] }[] };
+        type Group = { name: string; style?: string; old?: (typeof prods)[number]; first: Row; f: Record<string, string | number | undefined>; items: { size: string; color: string; barcode?: string; legacy?: string; shelf?: string; qty: number; old?: (typeof vars)[number] }[] };
         const groups = new Map<string, Group>(), styles = new Map<string, string>(), seen = new Set<string>(), bars = new Set<string>(), showCost = can(user, "cost.view");
         for (const r of list) {
           const name = rd.need(r, "name"), sizeRaw = rd.need(r, "size", 30), color = rd.need(r, "color", 30), category = rd.text(r, "category", 60), style = rd.text(r, "style", 20)?.toUpperCase();
           const f = { category, price: rd.money(r, "price", 1), cost: showCost ? rd.money(r, "cost") : undefined, minStock: rd.int(r, "minStock", 0, 1_000_000), supplier: rd.text(r, "supplier", 100), supplierRef: rd.text(r, "supplierRef", 60) };
+          const legacy = rd.text(r, "legacy", 60);
           const barcode = rd.text(r, "barcode", 40)?.replace(/\s/g, ""), shelf = rd.text(r, "shelf", 20)?.toUpperCase(), qty = rd.int(r, "qty", 0, 100_000) ?? 0;
           if (!name || !sizeRaw || !color) continue;
           const size = cleanSize(sizeRaw);
@@ -350,9 +381,10 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
           if (qty && old && moved.has(old.id)) { rd.warn(r, "qty", "الصنف له حركات في المخزن، فالكمية دي هتتساب. لو الرصيد غلط اعمل جرد"); open = 0; }
           if (open && !shelf) rd.fail(r, "shelf", "اكتب الرف اللي عليه الكمية");
           if (shelf && !shelfByCode.has(shelf) && !newShelves.has(shelf)) rd.fail(r, "shelf", `الرف ${shelf} مش موجود. أضفه في شيت الرفوف`);
-          if (!old) count.create++; else if ((barcode && barcode !== old.barcode) || open) count.update++; else count.same++;
+          if (!old) count.create++; else if ((barcode && barcode !== old.barcode) || (legacy && legacy !== old.legacyCode) || open) count.update++; else count.same++;
           report.openingQty += open;
-          g.items.push({ size, color, barcode, shelf, qty: open, old });
+          for (const c of [barcode, legacy]) if (c) newItems.add(c.toUpperCase());
+          g.items.push({ size, color, barcode, legacy, shelf, qty: open, old });
         }
         for (const g of groups.values()) if (!g.old) {
           if (g.f.category === undefined) rd.fail(g.first, "category", "لازم تتملي لمنتج جديد");
@@ -394,17 +426,85 @@ export async function importWorkbook(user: CurrentUser, book: SheetData[], apply
           const opening: { variantId: number; shelfId: number; qty: number }[] = [], add: (typeof t.variants.$inferInsert)[] = [];
           newV.forEach(({ i, p }, n) => {
             const c = cs.get(i.color)!, z = zs.get(i.size)!;
-            add.push({ id: vids[n], productId: p.id, size: z.name, color: c.name, sku: makeSku(p.code, c.code, z.code), barcode: i.barcode ?? internalBarcode(vids[n]) });
+            add.push({ id: vids[n], productId: p.id, size: z.name, color: c.name, sku: makeSku(p.code, c.code, z.code), barcode: i.barcode ?? internalBarcode(vids[n]), legacyCode: i.legacy ?? "" });
             if (i.qty) opening.push({ variantId: vids[n], shelfId: shelfByCode.get(i.shelf!)!.id, qty: i.qty });
           });
           await bulk(add, (p) => tx.insert(t.variants).values(p));
           for (const g of groups.values()) for (const i of g.items) if (i.old) {
-            if (i.barcode && i.barcode !== i.old.barcode) await tx.update(t.variants).set({ barcode: i.barcode }).where(eq(t.variants.id, i.old.id));
+            const v = changed(i.old, { barcode: i.barcode, legacyCode: i.legacy });
+            if (Object.keys(v).length) await tx.update(t.variants).set(v).where(eq(t.variants.id, i.old.id));
             if (i.qty) opening.push({ variantId: i.old.id, shelfId: shelfByCode.get(i.shelf!)!.id, qty: i.qty });
           }
           await bulk(opening, async (p) => {
+            await assertShelves(p.map((o) => o.shelfId));
             await tx.insert(t.stock).values(p).onConflictDoUpdate({ target: [t.stock.variantId, t.stock.shelfId], set: { qty: sql`${t.stock.qty} + excluded.qty` } });
             await tx.insert(t.stockMovements).values(p.map((o) => ({ variantId: o.variantId, shelfId: o.shelfId, delta: o.qty, type: "receive" as const, note: "رصيد افتتاحي من Excel", userId: user.id })));
+          });
+        });
+      }
+      end();
+    }
+
+    /* الأرصدة */
+    {
+      const { list, rd, count, end } = start("balances");
+      if (list.length) {
+        const find = async () => {
+          const m = new Map<string, number | null>(); // null = الكود على أكتر من صنف
+          for (const v of await tx.select({ id: t.variants.id, a: t.variants.legacyCode }).from(t.variants)) if (v.a) m.set(v.a.toUpperCase(), m.has(v.a.toUpperCase()) ? null : v.id);
+          for (const v of await tx.select({ id: t.variants.id, a: t.variants.barcode, b: t.variants.sku }).from(t.variants)) { m.set(v.b.toUpperCase(), v.id); m.set(v.a.toUpperCase(), v.id); }
+          return m;
+        };
+        const items = await find(), locs = await tx.select().from(t.locations), locByName = new Map(locs.map((l) => [norm(l.name), l]));
+        const had = new Set((await rows<{ k: string }>(sql`select distinct m.variant_id || ':' || sh.location_id k from stock_movements m join shelves sh on sh.id = m.shelf_id`, tx)).map((x) => x.k));
+        const plan = new Map<string, { item: string; location: string; shelf?: string; qty: number; row: Row }>(), fresh = new Set<string>();
+        for (const r of list) {
+          const item = rd.need(r, "item", 60)?.replace(/^'/, "").toUpperCase(), location = rd.need(r, "location", 60), shelf = rd.text(r, "shelf", 20)?.toUpperCase(), n = rd.number(r, "qty");
+          if (!item || !location || n === undefined) { if (item && location && !str(r.v.qty)) rd.fail(r, "qty", "لازم تتملي"); continue; }
+          const qty = Math.round(n);
+          if (items.get(item) === null) { rd.fail(r, "item", `الكود ${item} على أكتر من صنف. استخدم الباركود`); continue; }
+          if (!items.has(item) && !newItems.has(item)) { rd.fail(r, "item", `الصنف ${item} مش متسجل`); continue; }
+          if (qty > 100_000) { rd.fail(r, "qty", "الكمية أكبر من المعقول"); continue; }
+          if (qty <= 0) { if (qty < 0) rd.warn(r, "qty", `رصيد بالسالب (${qty}) في النظام القديم، فاتحسب صفر. الجرد هيظبطه`); count.same++; continue; }
+          const l = locByName.get(norm(location)), sh = shelf ? shelfByCode.get(shelf) : undefined;
+          if (shelf && !sh && !newShelves.has(shelf)) { rd.fail(r, "shelf", `الرف ${shelf} مش موجود`); continue; }
+          if (sh && l && sh.locationId !== l.id) { rd.fail(r, "shelf", `الرف ${shelf} مش في ${location}`); continue; }
+          if (l && had.has(`${items.get(item)}:${l.id}`)) { rd.warn(r, "qty", "الصنف له حركات في المكان ده، فالكمية هتتساب. لو الرصيد غلط اعمل جرد"); count.same++; continue; }
+          if (!l) fresh.add(clean(location));
+          const k = `${item}|${norm(location)}|${shelf ?? ""}`, was = plan.get(k);
+          if (was) was.qty += qty; else { plan.set(k, { item, location, shelf, qty, row: r }); count.create++; }
+          report.openingQty += qty;
+        }
+        const news = [...fresh].filter((f) => ![...(input.get("shelves") ?? [])].some((r) => norm(str(r.v.location)) === norm(f)));
+        if (news.length) report.notes.push(`أماكن جديدة، كل واحد هيتضاف كفرع: ${news.slice(0, 12).join("، ")}. لو فيها اسمين لنفس المكان وحدهم الأول`);
+        todo.push(async () => {
+          const ids = await find(), now = new Map((await tx.select().from(t.locations)).map((l) => [norm(l.name), l])), first = new Map<number, number>();
+          let priority = Math.max(0, ...[...now.values()].map((l) => l.sellPriority));
+          for (const f of fresh) if (!now.has(norm(f))) {
+            const [b] = await tx.insert(t.branches).values({ name: f, kind: /مخزن|مستودع|store|ware/i.test(f) ? "warehouse" : "shop" }).onConflictDoUpdate({ target: t.branches.name, set: { active: true } }).returning();
+            const [l] = await tx.insert(t.locations).values({ name: f, sellPriority: ++priority, branchId: b.id }).returning();
+            now.set(norm(f), l);
+          }
+          const racks = new Set((await tx.select({ r: t.shelves.rack }).from(t.shelves)).map((x) => x.r.toUpperCase()));
+          for (const l of now.values()) {
+            const [s] = await rows<{ id: number }>(sql`select id from shelves where location_id = ${l.id} order by rack, level, slot limit 1`, tx);
+            if (s) { first.set(l.id, s.id); continue; }
+            let rack = `M${l.id}`;
+            while (racks.has(rack)) rack += "X";
+            racks.add(rack);
+            first.set(l.id, (await tx.insert(t.shelves).values({ locationId: l.id, rack, level: 1, slot: 1, code: `${rack}-1-1`, capacity: 5000 }).returning({ id: t.shelves.id }))[0].id);
+          }
+          const all = new Map<string, { variantId: number; shelfId: number; qty: number }>();
+          for (const p of plan.values()) {
+            const variantId = ids.get(p.item), shelfId = p.shelf ? shelfByCode.get(p.shelf)!.id : first.get(now.get(norm(p.location))!.id)!;
+            if (!variantId) throw new UserError(`الصنف ${p.item} مش متسجل`);
+            const k = `${variantId}:${shelfId}`, was = all.get(k);
+            if (was) was.qty += p.qty; else all.set(k, { variantId, shelfId, qty: p.qty });
+          }
+          await assertShelves([...new Set([...all.values()].map((o) => o.shelfId))]);
+          await bulk([...all.values()], async (p) => {
+            await tx.insert(t.stock).values(p).onConflictDoUpdate({ target: [t.stock.variantId, t.stock.shelfId], set: { qty: sql`${t.stock.qty} + excluded.qty` } });
+            await tx.insert(t.stockMovements).values(p.map((o) => ({ variantId: o.variantId, shelfId: o.shelfId, delta: o.qty, type: "receive" as const, note: "رصيد افتتاحي", userId: user.id })));
           });
         });
       }

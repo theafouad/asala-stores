@@ -4,7 +4,7 @@ import { db, rows } from "@/db";
 import { attendance, employees, holidays, leaves, payrollEntries, roles, sessions, users } from "@/db/schema";
 import { run } from "@/lib/action";
 import { dayField, int, isDay, money, oneOf, optDay, phone, text, timeField, UserError } from "@/lib/form";
-import { egp, ENTRY_TYPES, minutes } from "@/lib/format";
+import { egp, ENTRY_TYPES, minutes, WEEKDAYS } from "@/lib/format";
 import { hashPassword } from "@/lib/password";
 import { ALL_PERMISSIONS, can, type CurrentUser, type Permission } from "@/lib/permissions";
 import { assertMonthOpen, checkIn, checkOut, payMonth, requestLeave, reviewLeave, setAttendance } from "@/services/hr";
@@ -20,7 +20,7 @@ export async function saveEmployee(id: number | null, fd: FormData) {
       name: text(fd, "name", "اسم العامل", { max: 100 }), phone: phone(fd), jobTitle: text(fd, "jobTitle", "الوظيفة", { max: 60 }),
       hireDate: dayField(fd, "hireDate", "تاريخ التعيين"), leftOn: optDay(fd, "leftOn", "تاريخ ترك العمل"),
       shiftStart: timeField(fd, "shiftStart", "بداية الوردية"), shiftEnd: timeField(fd, "shiftEnd", "نهاية الوردية"),
-      weeklyOff: int(fd, "weeklyOff", "يوم الراحة", { max: 6 }), annualLeave: int(fd, "annualLeave", "رصيد الإجازات", { max: 90 }),
+      followShop: fd.get("followShop") === "on", branchId: fd.get("branchId") ? int(fd, "branchId", "الفرع", ID) : null, weeklyOff: int(fd, "weeklyOff", "يوم الراحة", { max: 6 }), annualLeave: int(fd, "annualLeave", "رصيد الإجازات", { max: 90 }),
       ...(seesPay ? { salary: money(fd, "salary", "المرتب") } : {}),
     };
     if (v.shiftStart === v.shiftEnd) throw new UserError("بداية الوردية ونهايتها نفس الساعة");
@@ -38,12 +38,13 @@ export async function saveEmployee(id: number | null, fd: FormData) {
 }
 
 /* ---------- الحضور ---------- */
+const outMessage = (r: { overtimeMinutes: number }) => `الانصراف اتسجل${r.overtimeMinutes ? `، وقت إضافي ${minutes(r.overtimeMinutes)}` : ""}`;
 const inMessage = (r: { name: string; late: number }) => `حضور ${r.name} اتسجل${r.late ? `، متأخر ${minutes(r.late)}` : ""}`;
 export async function markIn(employeeId: number) {
-  return run("hr.manage", async () => inMessage(await checkIn(employeeId)));
+  return run(["hr.manage", "attendance.mark"], async () => inMessage(await checkIn(employeeId)));
 }
 export async function markOut(employeeId: number) {
-  return run("hr.manage", async () => { await checkOut(employeeId); return "الانصراف اتسجل"; });
+  return run(["hr.manage", "attendance.mark"], async () => outMessage(await checkOut(employeeId)));
 }
 const mine = (u: CurrentUser) => {
   if (!u.employeeId) throw new UserError("حسابك مش مربوط بعامل. كلّم المحاسب");
@@ -53,7 +54,7 @@ export async function selfIn() {
   return run("attendance.self", async (u) => inMessage(await checkIn(mine(u))));
 }
 export async function selfOut() {
-  return run("attendance.self", async (u) => { await checkOut(mine(u)); return "الانصراف اتسجل"; });
+  return run("attendance.self", async (u) => outMessage(await checkOut(mine(u))));
 }
 export async function editAttendance(employeeId: number, day: string, fd: FormData) {
   return run("hr.manage", async (user) => {
@@ -166,7 +167,7 @@ export async function saveUser(id: number | null, fd: FormData) {
     const password = String(fd.get("password") ?? "");
     if ((!id || password) && (password.length < 8 || password.length > 200)) throw new UserError("كلمة السر 8 حروف على الأقل");
     const v = {
-      name: text(fd, "name", "الاسم", { max: 100 }), username, roleId, active: id ? fd.get("active") === "on" : true,
+      name: text(fd, "name", "الاسم", { max: 100 }), username, roleId, branchId: fd.get("branchId") ? int(fd, "branchId", "الفرع", ID) : null, active: id ? fd.get("active") === "on" : true,
       employeeId: fd.get("employeeId") ? int(fd, "employeeId", "العامل", ID) : null, ...(password ? { passwordHash: await hashPassword(password) } : {}),
     };
     const role = await assertCanControl(actor, roleId);
@@ -209,7 +210,8 @@ export async function updateSettings(fd: FormData) {
       shopName: text(fd, "shopName", "اسم المحل", { max: 60 }), phone: text(fd, "phone", "التليفون", { optional: true, max: 60 }),
       address: text(fd, "address", "العنوان", { optional: true }), receiptNote: text(fd, "receiptNote", "ملاحظة الفاتورة", { optional: true, max: 300 }),
       graceMinutes: int(fd, "graceMinutes", "سماح التأخير", { max: 120 }), monthDays: int(fd, "monthDays", "أيام الشهر", { min: 20, max: 31 }),
-      absenceMultiplier: int(fd, "absenceMultiplier", "خصم يوم الغياب", { max: 5 }), deductLate: fd.get("deductLate") === "on",
+      absenceMultiplier: int(fd, "absenceMultiplier", "خصم يوم الغياب", { max: 5 }), deductLate: fd.get("deductLate") === "on", payOvertime: fd.get("payOvertime") === "on",
+      hours: WEEKDAYS.map((d, i) => { const h = { start: timeField(fd, `start${i}`, `ميعاد فتح ${d}`), end: timeField(fd, `end${i}`, `ميعاد قفل ${d}`) }; if (h.start === h.end) throw new UserError(`${d}: ميعاد الفتح والقفل نفس الساعة`); return h; }),
     });
     await audit(db, user, "تعديل الإعدادات");
     return "الإعدادات اتحفظت";
@@ -229,10 +231,14 @@ export async function goLive(fd: FormData) {
       const [s] = await rows<{ demo: boolean }>(sql`select coalesce((data->>'demo')::boolean, false) demo from settings where id = 1 for update`, tx);
       if (!s?.demo) throw new UserError("بيانات الديمو اتمسحت قبل كده");
       await tx.update(users).set({ employeeId: null, passwordHash }).where(eq(users.id, user.id));
-      await tx.execute(sql`truncate stock_movements, supplier_entries, purchase_items, purchases, suppliers, refunds, sale_items, sales, stock, variants, products, categories, shelves, locations, customers, discounts,
+      await tx.execute(sql`truncate stock_movements, stocktake_results, stocktake_lines, stocktakes, transfer_items, transfers, customer_entries, legacy_sales, pending_moves, changes, supplier_entries, purchase_items, purchases, suppliers, refunds, sale_items, sales, stock, variants, products, categories, shelves, locations, customers, discounts,
         payroll_paid, payroll_entries, leaves, attendance, holidays, audit_log, login_attempts, sessions restart identity`);
       await tx.execute(sql`delete from users where id <> ${user.id}`);
       await tx.execute(sql`delete from employees`);
+      await tx.execute(sql`update users set branch_id = null`);
+      await tx.execute(sql`delete from nodes`);
+      await tx.execute(sql`delete from branches`);
+      await tx.execute(sql`insert into branches (name) values ('الفرع الرئيسي')`);
       await saveSettings(tx, { demo: false });
       await audit(tx, user, "بداية التشغيل", "بيانات الديمو اتمسحت");
     });

@@ -1,6 +1,6 @@
 {
   "name": "asala-stores",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "engines": {
     "node": ">=22"
@@ -13,15 +13,19 @@
     "setup": "tsx scripts/setup.ts",
     "db:generate": "drizzle-kit generate",
     "typecheck": "tsc --noEmit",
-    "test": "tsx scripts/test.ts"
+    "test": "tsx scripts/test.ts && tsx scripts/test-sync.ts",
+    "backup": "tsx scripts/backup.ts backup",
+    "restore": "tsx scripts/backup.ts restore"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",
     "@fontsource-variable/alexandria": "^5.3.1",
     "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
     "@vercel/functions": "^4.0.7",
+    "buffer": "^6.0.3",
     "drizzle-orm": "^0.45.4",
     "fflate": "^0.8.4",
+    "mdb-reader": "^4.0.0",
     "next": "^16.5.3",
     "pg": "^8.23.1",
     "react": "^19.3.1",

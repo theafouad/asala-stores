@@ -8,5 +8,6 @@ export async function hashPassword(password: string) {
 }
 export async function verifyPassword(password: string, stored: string) {
   const [salt, hash] = stored.split(":");
+  if (!salt || hash?.length !== 64) return false; // حساب من غير دخول على الجهاز ده
   return timingSafeEqual(Buffer.from(hash, "hex"), await scrypt(password, Buffer.from(salt, "hex"), 32));
 }

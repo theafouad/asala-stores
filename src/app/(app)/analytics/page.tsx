@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Bars, Heat, LineChart } from "@/components/charts";
 import { AutoSubmit } from "@/components/client";
-import { one, Page, Panel, Stats, Table, type Search } from "@/components/ui";
+import { idOf, one, Page, Panel, Stats, Table, type Search } from "@/components/ui";
 import { requirePerm } from "@/lib/auth";
 import { isDay } from "@/lib/form";
 import { addDays, day, dayShort, egp, egpRound, num, PAYMENTS, pct, today, WEEKDAYS } from "@/lib/format";
 import { can } from "@/lib/permissions";
+import { allBranches } from "@/services/branches";
 import * as A from "@/services/analytics";
 
 export const metadata: Metadata = { title: "التحليلات" };
@@ -16,10 +17,11 @@ export default async function Analytics({ searchParams }: { searchParams: Search
   const u = await requirePerm("analytics.view"), cost = can(u, "cost.view"), sp = await searchParams, T = today();
   const f = one(sp.from), t = one(sp.to), days = PRESETS.some(([d]) => d === one(sp.days)) ? Number(one(sp.days)) : 30;
   const custom = isDay(f) && isDay(t) && f <= t && t <= T && f >= addDays(t, -366);
-  const r = custom ? { from: f, to: t } : { from: addDays(T, 1 - days), to: T };
-  const len = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 864e5) + 1, before = { from: addDays(r.from, -len), to: addDays(r.from, -1) };
-  const [now, prev, series, top, cats, sizes, colors, heat, sellers, pays, discs, re, dead] = await Promise.all([
-    A.summary(r), A.summary(before), A.daily(r), A.topProducts(r), A.byCategory(r), A.byAttribute(r, "size"), A.byAttribute(r, "color"), A.heatmap(r), A.bySeller(r), A.byPayment(r), A.byDiscount(r), A.reorder(12), A.deadStock(),
+  const branch = idOf(one(sp.branch)) || undefined, brs = await allBranches();
+  const r: A.Range = custom ? { from: f, to: t, branch } : { from: addDays(T, 1 - days), to: T, branch };
+  const len = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 864e5) + 1, before = { from: addDays(r.from, -len), to: addDays(r.from, -1), branch };
+  const [now, prev, series, top, cats, sizes, colors, heat, sellers, pays, discs, re, dead, shops] = await Promise.all([
+    A.summary(r), A.summary(before), A.daily(r), A.topProducts(r), A.byCategory(r), A.byAttribute(r, "size"), A.byAttribute(r, "color"), A.heatmap(r), A.bySeller(r), A.byPayment(r), A.byDiscount(r), A.reorder(12), A.deadStock(), A.byBranch({ ...r, branch: undefined }),
   ]);
   const profit = now.revenue - now.cost, change = (a: number, b: number) => (b ? `${a >= b ? "أعلى" : "أقل"} ${pct(Math.abs(a / b - 1) * 100)} من الفترة اللي قبلها` : "مفيش فترة سابقة للمقارنة");
   const hours = Array.from({ length: 24 }, (_, h) => h).filter((h) => heat.some((x) => x.hour === h)), order = [6, 0, 1, 2, 3, 4, 5];
@@ -28,8 +30,8 @@ export default async function Analytics({ searchParams }: { searchParams: Search
   return (
     <Page title="التحليلات" note={`${day(r.from)} إلى ${day(r.to)}`} actions={<a className="btn btn-2" href={`/api/export/sales?from=${r.from}&to=${r.to}`}>تصدير Excel</a>}>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        {PRESETS.map(([d, l]) => <Link key={d} href={`/analytics?days=${d}`} aria-current={!custom && days === Number(d) ? "true" : undefined} className={`btn btn-sm ${!custom && days === Number(d) ? "" : "btn-2"}`}>{l}</Link>)}
-        <AutoSubmit key={r.from + r.to} className="flex flex-wrap items-center gap-2"><input type="date" name="from" aria-label="من" className="input w-40" max={T} defaultValue={r.from} /><span>إلى</span><input type="date" name="to" aria-label="إلى" className="input w-40" max={T} defaultValue={r.to} /></AutoSubmit>
+        {PRESETS.map(([d, l]) => <Link key={d} href={`/analytics?days=${d}${branch ? `&branch=${branch}` : ""}`} aria-current={!custom && days === Number(d) ? "true" : undefined} className={`btn btn-sm ${!custom && days === Number(d) ? "" : "btn-2"}`}>{l}</Link>)}
+        <AutoSubmit key={`${r.from}${r.to}${branch}`} className="flex flex-wrap items-center gap-2"><input type="date" name="from" aria-label="من" className="input w-40" max={T} defaultValue={r.from} /><span>إلى</span><input type="date" name="to" aria-label="إلى" className="input w-40" max={T} defaultValue={r.to} />{brs.length > 1 && <select name="branch" className="input w-40" aria-label="الفرع" defaultValue={branch ?? ""}><option value="">كل الفروع</option>{brs.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select>}</AutoSubmit>
       </div>
       <div className="grid gap-4">
         <Stats items={[
@@ -50,6 +52,7 @@ export default async function Analytics({ searchParams }: { searchParams: Search
         <Panel title="أوقات الزحمة" side={peak && <span className="text-muted">أعلى وقت: {WEEKDAYS[peak.dow]} الساعة {hourName(peak.hour)}</span>}>
           {hours.length ? <><p className="px-4 pb-2 text-[.87rem] text-muted">متوسط عدد الفواتير في الساعة. وزّع الورديات على أساسه.</p><Heat rows={order.map((d) => WEEKDAYS[d])} cols={hours.map(hourName)} cells={grid} unit="فاتورة" /></> : <p className="px-4 pb-6 text-muted">مفيش مبيعات في الفترة دي</p>}</Panel>
         <div className="grid gap-4 lg:grid-cols-3">
+          {brs.length > 1 && <Panel title="الفروع"><Table head={["الفرع", "الفواتير", "المبيعات"]} empty="مفيش بيانات" count={shops.length}>{shops.map((s) => <tr key={s.name}><td>{s.name}</td><td className="n">{s.sales}</td><td className="n">{egpRound(s.revenue)}</td></tr>)}</Table></Panel>}
           <Panel title="الكاشيرين"><Table head={["الاسم", "الفواتير", "المبيعات"]} empty="مفيش بيانات" count={sellers.length}>{sellers.map((s) => <tr key={s.name}><td>{s.name}</td><td className="n">{s.sales}</td><td className="n">{egpRound(s.revenue)}</td></tr>)}</Table></Panel>
           <Panel title="طرق الدفع"><Table head={["الطريقة", "الفواتير", "المبيعات"]} empty="مفيش بيانات" count={pays.length}>{pays.map((s) => <tr key={s.payment}><td>{PAYMENTS[s.payment]}</td><td className="n">{s.sales}</td><td className="n">{egpRound(s.revenue)}</td></tr>)}</Table></Panel>
           <Panel title="أثر الخصومات"><Table head={["الخصم", "مرات", "اتخصم", "مبيعاته"]} empty="ماستخدمتش خصومات في الفترة دي" count={discs.length}>{discs.map((s) => <tr key={s.name}><td>{s.name}</td><td className="n">{s.uses}</td><td className="n">{egpRound(s.given)}</td><td className="n">{egpRound(s.revenue)}</td></tr>)}</Table></Panel>

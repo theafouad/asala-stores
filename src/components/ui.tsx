@@ -61,4 +61,4 @@ export function Pager({ page, more, params, path }: { page: number; more: boolea
 export type Search = Promise<Record<string, string | string[] | undefined>>;
 export const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v)?.trim().slice(0, 80) ?? "";
 export const pageOf = (v: string | string[] | undefined) => Math.min(10000, Math.max(1, Math.floor(Number(one(v))) || 1));
-export const idOf = (v: string) => (/^\d{1,9}$/.test(v) ? Number(v) : 0);
+export const idOf = (v: string) => (/^\d{1,10}$/.test(v) && Number(v) < 2 ** 31 ? Number(v) : 0);

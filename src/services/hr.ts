@@ -3,6 +3,7 @@ import { db, rows, type Conn } from "@/db";
 import { attendance, employees, leaves, payrollPaid } from "@/db/schema";
 import { UserError } from "@/lib/form";
 import { addDays, egp, monthName, today } from "@/lib/format";
+import { lengthOf, shiftFor } from "@/lib/hours";
 import { audit, getSettings, type Actor } from "./core";
 
 /** لحظة الساعة hh:mm في يوم معين بتوقيت القاهرة */
@@ -15,31 +16,38 @@ export function lateness(checkIn: Date, shiftStart: Date, grace: number) {
   return late > grace ? late : 0;
 }
 
-export async function checkIn(employeeId: number, at = new Date()) {
-  const day = today();
+/** الدقايق بعد ميعاد القفل: زبون في الآخر، جرد، تقفيل */
+async function overtime(e: { followShop: boolean; shiftStart: string; shiftEnd: string }, day: string, out: Date) {
+  const s = shiftFor(e, day, (await getSettings()).hours), end = await cairoTime(s.end <= s.start ? addDays(day, 1) : day, s.end);
+  return Math.max(0, Math.floor((out.getTime() - end.getTime()) / 60000));
+}
+
+export async function checkIn(employeeId: number, at = new Date(), day = today()) {
   const [e] = await db.select().from(employees).where(eq(employees.id, employeeId));
   if (!e || e.leftOn) throw new UserError("العامل مش على رأس العمل");
-  const { graceMinutes } = await getSettings();
-  const late = lateness(at, await cairoTime(day, e.shiftStart), graceMinutes);
+  const { graceMinutes, hours } = await getSettings();
+  const late = lateness(at, await cairoTime(day, shiftFor(e, day, hours).start), graceMinutes);
   const done = await db.insert(attendance).values({ employeeId, day, checkIn: at, lateMinutes: late }).onConflictDoNothing().returning({ id: attendance.id });
   if (!done.length) throw new UserError("الحضور متسجل النهارده بالفعل");
   return { name: e.name, late };
 }
 export async function checkOut(employeeId: number, at = new Date()) {
   // الوردية ممكن تعدي نص الليل، فبنقفل آخر حضور مفتوح خلال 18 ساعة
-  const done = await db.update(attendance).set({ checkOut: at })
-    .where(and(eq(attendance.employeeId, employeeId), isNull(attendance.checkOut), sql`${attendance.checkIn} > now() - interval '18 hours'`))
-    .returning({ id: attendance.id });
-  if (!done.length) throw new UserError("مفيش حضور مفتوح للعامل ده");
+  const [a] = await db.select({ id: attendance.id, day: attendance.day, e: employees }).from(attendance).innerJoin(employees, eq(employees.id, attendance.employeeId))
+    .where(and(eq(attendance.employeeId, employeeId), isNull(attendance.checkOut), sql`${attendance.checkIn} > now() - interval '18 hours'`));
+  if (!a) throw new UserError("مفيش حضور مفتوح للعامل ده");
+  const overtimeMinutes = await overtime(a.e, a.day, at);
+  await db.update(attendance).set({ checkOut: at, overtimeMinutes }).where(and(eq(attendance.id, a.id), isNull(attendance.checkOut)));
+  return { overtimeMinutes };
 }
 export async function setAttendance(user: Actor, input: { employeeId: number; day: string; inAt: string; outAt: string | null; note: string }) {
   if (input.day > today()) throw new UserError("مينفعش تسجل حضور ليوم لسه ماجاش");
   const [e] = await db.select().from(employees).where(eq(employees.id, input.employeeId));
   if (!e) throw new UserError("العامل مش موجود");
-  const { graceMinutes } = await getSettings();
+  const { graceMinutes, hours } = await getSettings();
   const inAt = await cairoTime(input.day, input.inAt);
   const outAt = input.outAt ? await cairoTime(input.outAt < input.inAt ? addDays(input.day, 1) : input.day, input.outAt) : null;
-  const v = { checkIn: inAt, checkOut: outAt, note: input.note, lateMinutes: lateness(inAt, await cairoTime(input.day, e.shiftStart), graceMinutes) };
+  const v = { checkIn: inAt, checkOut: outAt, note: input.note, lateMinutes: lateness(inAt, await cairoTime(input.day, shiftFor(e, input.day, hours).start), graceMinutes), overtimeMinutes: outAt ? await overtime(e, input.day, outAt) : 0 };
   await db.transaction(async (tx) => {
     await tx.insert(attendance).values({ employeeId: e.id, day: input.day, ...v }).onConflictDoUpdate({ target: [attendance.employeeId, attendance.day], set: v });
     await audit(tx, user, "تعديل حضور", `${e.name} يوم ${input.day}: ${input.inAt} - ${input.outAt ?? "لسه"}`);
@@ -88,7 +96,7 @@ export async function reviewLeave(user: Actor, id: number, approve: boolean) {
 }
 
 export type Payslip = {
-  id: number; name: string; jobTitle: string; salary: number; base: number; present: number; absent: number; unpaid: number; lateMinutes: number;
+  id: number; name: string; jobTitle: string; salary: number; base: number; present: number; absent: number; unpaid: number; lateMinutes: number; overtimeMinutes: number; overtimePay: number;
   absentCut: number; unpaidCut: number; lateCut: number; bonus: number; deduction: number; advance: number; net: number; paidAt: string | null;
 };
 export const isMonth = (m: string) => /^20\d{2}-(0[1-9]|1[0-2])$/.test(m);
@@ -96,15 +104,16 @@ export const isMonth = (m: string) => /^20\d{2}-(0[1-9]|1[0-2])$/.test(m);
 /** مرتبات الشهر. اللي اتصرف بيرجع بأرقامه وقت الصرف. */
 export async function payroll(month: string, employeeId?: number, conn: Conn = db): Promise<Payslip[]> {
   const s = await getSettings(conn);
-  const first = `${month}-01`;
+  const first = `${month}-01`, mins = JSON.stringify(s.hours.map(lengthOf));
   const list = await rows<{
-    id: number; name: string; job: string; salary: number; share: number; shift: number; present: number; absent: number; unpaid: number; late: number;
+    id: number; name: string; job: string; salary: number; share: number; present: number; absent: number; unpaid: number; late: number; late_share: number; ot: number; ot_share: number;
     bonus: number; deduction: number; advance: number; snapshot: Payslip | null; paid_at: string | null;
   }>(sql`
     with cal as (
       select d::date as day from generate_series(${first}::date, ${first}::date + interval '1 month' - interval '1 day', interval '1 day') d
     ), per_day as (
-      select e.id eid, c.day, a.id is not null here, coalesce(a.late_minutes, 0) late,
+      select e.id eid, c.day, a.id is not null here, coalesce(a.late_minutes, 0) late, coalesce(a.overtime_minutes, 0) ot,
+        case when e.follow_shop then (${mins}::jsonb ->> extract(dow from c.day)::int)::float8 else (mod((extract(epoch from (e.shift_end - e.shift_start)) / 60)::int + 1440, 1440))::float8 end mins,
         extract(dow from c.day) <> e.weekly_off and h.day is null as work_day,
         exists (select 1 from leaves l where l.employee_id = e.id and l.status = 'approved' and c.day between l.from_day and l.to_day) on_leave,
         exists (select 1 from leaves l where l.employee_id = e.id and l.status = 'approved' and l.type = 'unpaid' and c.day between l.from_day and l.to_day) on_unpaid
@@ -113,7 +122,8 @@ export async function payroll(month: string, employeeId?: number, conn: Conn = d
     ), agg as (
       select eid, count(*)::int days, count(*) filter (where here)::int present,
         count(*) filter (where work_day and not here and not on_leave and day < ${today()}::date)::int absent,
-        count(*) filter (where work_day and not here and on_unpaid)::int unpaid, coalesce(sum(late), 0)::int late
+        count(*) filter (where work_day and not here and on_unpaid)::int unpaid, coalesce(sum(late), 0)::int late,
+        coalesce(sum(late / mins), 0)::float8 late_share, coalesce(sum(ot), 0)::int ot, coalesce(sum(ot / mins), 0)::float8 ot_share
       from per_day group by eid
     ), ent as (
       select employee_id eid, coalesce(sum(amount) filter (where type = 'bonus'), 0)::int bonus,
@@ -121,24 +131,24 @@ export async function payroll(month: string, employeeId?: number, conn: Conn = d
       from payroll_entries where to_char(day, 'YYYY-MM') = ${month} group by employee_id
     )
     select e.id, e.name, e.job_title job, e.salary, (g.days::float8 / (select count(*) from cal))::float8 share,
-      (extract(epoch from (e.shift_end - e.shift_start)) / 60)::int shift, g.present, g.absent, g.unpaid, g.late,
+      g.present, g.absent, g.unpaid, g.late, g.late_share, g.ot, g.ot_share,
       coalesce(t.bonus, 0) bonus, coalesce(t.deduction, 0) deduction, coalesce(t.advance, 0) advance, p.snapshot, to_char(p.paid_at at time zone 'Africa/Cairo', 'YYYY-MM-DD') paid_at
     from employees e join agg g on g.eid = e.id left join ent t on t.eid = e.id
       left join payroll_paid p on p.employee_id = e.id and p.month = ${month}
     ${employeeId ? sql`where e.id = ${employeeId}` : sql``} order by e.name`, conn);
 
   return list.map((r) => {
-    if (r.snapshot) return { ...r.snapshot, paidAt: r.paid_at };
+    if (r.snapshot) return { ...r.snapshot, overtimeMinutes: r.snapshot.overtimeMinutes ?? 0, overtimePay: r.snapshot.overtimePay ?? 0, paidAt: r.paid_at };
     const dayRate = r.salary / s.monthDays;
-    const shift = r.shift > 0 ? r.shift : r.shift + 1440;
     const base = Math.round(r.salary * r.share);
     const absentCut = Math.round(r.absent * dayRate * s.absenceMultiplier);
     const unpaidCut = Math.round(r.unpaid * dayRate);
-    const lateCut = s.deductLate ? Math.round((r.late / shift) * dayRate) : 0;
+    const lateCut = s.deductLate ? Math.round(r.late_share * dayRate) : 0;
+    const overtimePay = s.payOvertime ? Math.round(r.ot_share * dayRate) : 0;
     return {
-      id: r.id, name: r.name, jobTitle: r.job, salary: r.salary, base, present: r.present, absent: r.absent, unpaid: r.unpaid, lateMinutes: r.late,
+      id: r.id, name: r.name, jobTitle: r.job, salary: r.salary, base, present: r.present, absent: r.absent, unpaid: r.unpaid, lateMinutes: r.late, overtimeMinutes: r.ot, overtimePay,
       absentCut, unpaidCut, lateCut, bonus: r.bonus, deduction: r.deduction, advance: r.advance,
-      net: base - absentCut - unpaidCut - lateCut + r.bonus - r.deduction - r.advance, paidAt: null,
+      net: base - absentCut - unpaidCut - lateCut + overtimePay + r.bonus - r.deduction - r.advance, paidAt: null,
     };
   });
 }

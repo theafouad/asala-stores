@@ -30,6 +30,8 @@ const UNIQUE: Record<string, string> = {
   variant_unique: "المقاس واللون دول موجودين للمنتج",
   attendance_day: "الحضور متسجل للعامل في اليوم ده",
   holidays_pkey: "الإجازة الرسمية دي متسجلة",
+  branches_name_unique: "فيه فرع بنفس الاسم",
+  nodes_branch: "الفرع ده مربوط بجهاز تاني",
   payroll_paid_employee_id_month_pk: "مرتب الشهر ده اتصرف بالفعل",
 };
 
@@ -37,13 +39,14 @@ const UNIQUE: Record<string, string> = {
 export async function run(
   perm: Permission | Permission[] | null,
   fn: (user: CurrentUser) => Promise<Partial<Extract<Result, { ok: true }>> | string | void>,
+  refresh = true,
 ): Promise<Result> {
   const user = await getUser();
   if (!user) return { ok: false, error: "انتهت الجلسة. سجّل الدخول تاني" };
   if (perm && ![perm].flat().some((p) => can(user, p))) return { ok: false, error: "مش من صلاحياتك" };
   try {
     const r = await fn(user);
-    revalidatePath("/", "layout");
+    if (refresh) revalidatePath("/", "layout");
     return typeof r === "string" ? { ok: true, message: r } : { ...r, ok: true };
   } catch (e) {
     if (e instanceof UserError) return { ok: false, error: e.message };

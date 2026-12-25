@@ -1,0 +1,56 @@
+# بيبني ملف تثبيت الويندوز، يجربه على ويندوز حقيقي، وبعدها ينزله في Releases.
+# يشتغل مع كل tag زي v2.0.1، أو من Actions > تطبيق الويندوز > Run workflow
+name: تطبيق الويندوز
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - run: npm ci
+      - run: npm test
+      - run: npm ci && npm run dist
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with: { name: installer, path: desktop/dist/Asala-Setup-*.exe, if-no-files-found: error }
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: installer }
+      - name: تثبيت وتشغيل وقفل على ويندوز
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem Asala-Setup-*.exe)[0].FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $dir = "$env:LOCALAPPDATA\Programs\Asala Stores"; $ud = "$env:RUNNER_TEMP\asala"
+          $env:ASALA_USER_DATA = $ud
+          Start-Process "$dir\Asala Stores.exe"
+          $ok = $false
+          foreach ($i in 1..60) { Start-Sleep 2; try { $r = Invoke-WebRequest http://127.0.0.1:4100/setup -TimeoutSec 5; if ($r.StatusCode -eq 200) { $ok = $true; break } } catch {} }
+          Get-Content "$ud\logs\server.log" -ErrorAction SilentlyContinue
+          if (-not $ok) { throw 'التطبيق ماردش' }
+          if (-not (Test-Path "$ud\data\PG_VERSION")) { throw 'قاعدة البيانات ماتعملتش' }
+          Stop-Process -Name 'Asala Stores' -Force
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: installer }
+      - run: gh release create "$TAG" Asala-Setup-*.exe --repo "$GITHUB_REPOSITORY" --title "أصالة $TAG" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.ref_name }}" }

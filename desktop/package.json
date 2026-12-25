@@ -1,0 +1,61 @@
+{
+  "name": "asala-desktop",
+  "productName": "Asala Stores",
+  "version": "2.0.0",
+  "description": "أصالة لانجيري: نظام المحل على ويندوز",
+  "author": "Asala Lingerie",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "server": "node build.mjs",
+    "start": "electron .",
+    "pack": "electron-builder --win --x64 --dir --publish never",
+    "installer": "makensis -V2 -INPUTCHARSET UTF8 installer.nsi",
+    "dist": "npm run server && npm run pack && npm run installer"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.asala.stores",
+    "productName": "Asala Stores",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "splash.html"
+    ],
+    "extraResources": [
+      {
+        "from": "server",
+        "to": "server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "server/node_modules",
+        "to": "server/node_modules",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "electronLanguages": [
+      "ar",
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build/icon.ico"
+    }
+  }
+}

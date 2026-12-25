@@ -2,9 +2,9 @@ import { sql, type SQL } from "drizzle-orm";
 import { rows } from "@/db";
 import { addDays } from "@/lib/format";
 
-export type Range = { from: string; to: string };
+export type Range = { from: string; to: string; branch?: number };
 /** حدود اليوم بتوقيت القاهرة، ومكتوبة بشكل يستخدم فهرس created_at */
-const within = (col: SQL, r: Range) => sql`${col} >= (${r.from}::timestamp at time zone 'Africa/Cairo') and ${col} < (${addDays(r.to, 1)}::timestamp at time zone 'Africa/Cairo')`;
+const within = (col: SQL, r: Range) => sql`${col} >= (${r.from}::timestamp at time zone 'Africa/Cairo') and ${col} < (${addDays(r.to, 1)}::timestamp at time zone 'Africa/Cairo') ${r.branch ? sql`and s.branch_id = ${r.branch}` : sql``}`;
 const localDay = sql`(s.created_at at time zone 'Africa/Cairo')::date`;
 // صافي السطر بعد الخصم والمرتجع
 const netQty = sql`(i.qty - i.returned_qty)`;
@@ -44,6 +44,9 @@ export const heatmap = (r: Range) => rows<{ dow: number; hour: number; n: number
 export const bySeller = (r: Range) => rows<{ name: string; sales: number; revenue: number }>(sql`
   select u.name, count(*)::int sales, sum(s.total - s.refunded)::float8 revenue from sales s join users u on u.id = s.user_id
   where ${within(sql`s.created_at`, r)} group by u.id order by revenue desc`);
+
+export const byBranch = (r: Range) => rows<{ name: string; sales: number; revenue: number }>(sql`
+  select b.name, count(*)::int sales, sum(s.total - s.refunded)::float8 revenue from sales s join branches b on b.id = s.branch_id where ${within(sql`s.created_at`, r)} group by b.id order by revenue desc`);
 
 export const byPayment = (r: Range) => rows<{ payment: "cash" | "card" | "instapay" | "wallet"; revenue: number; sales: number }>(sql`
   select payment, sum(total - refunded)::float8 revenue, count(*)::int sales from sales s where ${within(sql`s.created_at`, r)} group by 1 order by revenue desc`);

@@ -21,6 +21,7 @@ async function main() {
   const { computeDiscount } = await import("@/lib/discount");
   const { addDays, today } = await import("@/lib/format");
   const { summary, daily, byCategory } = await import("@/services/analytics");
+  const { moveStock: moveStockT } = await import("@/services/core");
   const { ean13Bits } = await import("@/lib/barcode");
 
   if (process.env.DATABASE_URL) {
@@ -44,7 +45,7 @@ async function main() {
     await db.insert(t.stockMovements).values({ variantId, shelfId: 1, delta: qty, type: "receive" });
   };
   const priceOf = async (variantId: number) => (await rows<{ price: number }>(sql`select p.price from variants v join products p on p.id = v.product_id where v.id = ${variantId}`))[0].price;
-  const sale = (o: object) => ({ key: key(), items: [{ variantId: 1, qty: 1 }], customerId: null, discountId: null, payment: "cash" as const, expectedTotal: 0, ...o });
+  const sale = (o: object) => ({ key: key(), items: [{ variantId: 1, qty: 1 }], customerId: null, discountId: null, payment: "cash" as const, credit: 0, branchId: 1, expectedTotal: 0, ...o });
 
   await test("الديمو: كل رصيد = مجموع حركاته", ledger);
   await test("الديمو: مجموع الفواتير = مجموع أسطرها، والمرتجعات مطابقة", async () => {
@@ -199,7 +200,7 @@ async function main() {
   const { readXlsx, writeXlsx } = await import("@/lib/xlsx");
   const { buildTemplate, importWorkbook, SHEETS } = await import("@/services/import");
   const { ALL_PERMISSIONS } = await import("@/lib/permissions");
-  const boss = { id: 1, name: "مالك", username: "wael", roleId: 1, roleKey: "owner", roleName: "", employeeId: null, permissions: ALL_PERMISSIONS };
+  const boss = { id: 1, name: "مالك", username: "wael", roleId: 1, roleKey: "owner", roleName: "", employeeId: null, branchId: null, permissions: ALL_PERMISSIONS };
   const book = (data: Partial<Record<(typeof SHEETS)[number]["key"], Record<string, string | number | undefined>[]>>) => readXlsx(writeXlsx(SHEETS.filter((d) => data[d.key]).map((d) => ({ name: d.name, columns: d.columns, rows: data[d.key]!.map((r) => d.columns.map((c) => r[c.key] ?? null)) }))));
   await test("Excel: الشيت الفاضي بيتقرا ومفيهوش بيانات", async () => {
     const b = readXlsx(await buildTemplate(boss, false));
@@ -272,6 +273,136 @@ async function main() {
   await test("ملفات غلط بتترفض برسالة مفهومة", async () => {
     assert.throws(() => readXlsx(new Uint8Array([1, 2, 3])), /سليم/);
     assert.throws(() => readXlsx(new Uint8Array([0xd0, 0xcf, 0x11])), /قديمة/);
+  });
+
+  /* ---------- الفروع والجرد والآجل ---------- */
+  const st = await import("@/services/stocktake"), { sendTransfer, receiveTransfer } = await import("@/services/transfers"), { collect, customerBalance } = await import("@/services/customers");
+  const [{ id: b2 }] = await db.insert(t.branches).values({ name: "فرع الاختبار" }).returning();
+  const [l2] = await db.insert(t.locations).values({ name: "محل الاختبار", branchId: b2, sellPriority: 90 }).returning();
+  const [s2] = await db.insert(t.shelves).values([1, 2].map((slot) => ({ locationId: l2.id, rack: "ت", level: 1, slot, code: `TEST-${slot}` }))).returning();
+  const at = async (v: number, shelf?: number) => (await rows<{ q: number }>(sql`select coalesce(sum(s.qty), 0)::int q from stock s join shelves h on h.id = s.shelf_id where s.variant_id = ${v} and h.location_id = ${l2.id} ${shelf ? sql`and h.id = ${shelf}` : sql``}`))[0].q;
+  await test("كل فرع بيبيع من رصيده بس", async () => {
+    await setQty(10, 5);
+    await assert.rejects(createSale(actor, sale({ items: [{ variantId: 10, qty: 1 }], branchId: b2, expectedTotal: await priceOf(10) })), /الرصيد لا يكفي/);
+  });
+  await test("تحويل: نفس الطلب مرتين = مرة، والناقص ظاهر، والاستلام مرة واحدة", async () => {
+    await setQty(10, 30);
+    const input = { key: key(), from: 1, to: b2, note: "", items: [{ variantId: 10, qty: 8 }] }, id = await sendTransfer(actor, input);
+    assert.equal(await sendTransfer(actor, input), id);
+    const [it] = await db.select().from(t.transferItems).where(eq(t.transferItems.transferId, id));
+    await assert.rejects(receiveTransfer(actor, id, s2.id, [{ itemId: it.id, qty: 9 }]), /مايزيدش/);
+    const r = await Promise.allSettled([receiveTransfer(actor, id, s2.id, [{ itemId: it.id, qty: 7 }]), receiveTransfer(actor, id, s2.id, [{ itemId: it.id, qty: 7 }])]);
+    assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
+    assert.equal(await at(10), 7);
+    await ledger();
+  });
+  await test("جرد: بيع وتحويل أثناء العد، شخصين بيعدوا، والفرق بيتظبط بالظبط", async () => {
+    await db.transaction((tx) => moveStockT(tx, { variantId: 11, shelfId: s2.id, delta: 10, type: "receive", userId: 1 }));
+    await db.transaction((tx) => moveStockT(tx, { variantId: 12, shelfId: s2.id, delta: 4, type: "receive", userId: 1 }));
+    const id = await st.openStocktake(actor, { locationId: l2.id, byShelf: false, categoryId: null, note: "" });
+    await assert.rejects(st.openStocktake(actor, { locationId: l2.id, byShelf: false, categoryId: null, note: "" }), /جرد مفتوح/);
+    await st.countItem(actor, id, { variantId: 11, shelfId: null, qty: 4, set: true });
+    await st.countItem({ id: 2, name: "تاني" }, id, { variantId: 11, shelfId: null, qty: 5, set: true }); // 9 من 10
+    await createSale(actor, sale({ items: [{ variantId: 11, qty: 3 }], branchId: b2, expectedTotal: 3 * (await priceOf(11)) }));
+    await st.countItem(actor, id, { variantId: 10, shelfId: null, qty: 9, set: true }); // زيادة 2
+    const d = await st.stocktakeDiffs(id);
+    assert.deepEqual([d.find((x) => x.variantId === 11)?.expected, d.find((x) => x.variantId === 11)?.counted], [10, 9]);
+    assert.equal(d.find((x) => x.variantId === 12)?.counted, null);
+    await st.submitStocktake(actor, id, false);
+    await assert.rejects(st.countItem(actor, id, { variantId: 11, shelfId: null, qty: 1, set: true }), /مقفول/);
+    const r = await Promise.allSettled([st.approveStocktake(actor, id, false), st.approveStocktake(actor, id, false)]);
+    assert.equal(r.filter((x) => x.status === "fulfilled").length, 1);
+    assert.deepEqual([await at(11), await at(10), await at(12)], [6, 9, 4]); // 9 معدود ناقص 3 مباعين، واللي ماتعدش زي ما هو
+    await ledger();
+  });
+  await test("جرد بالرف: اللي ماتعدش بيتصفر لو المالك اختار كده", async () => {
+    const [, s3] = await db.select().from(t.shelves).where(eq(t.shelves.locationId, l2.id)).orderBy(t.shelves.id);
+    const id = await st.openStocktake(actor, { locationId: l2.id, byShelf: true, categoryId: null, note: "" });
+    await st.countItem(actor, id, { variantId: 11, shelfId: s3.id, qty: 6, set: true });
+    await st.submitStocktake(actor, id, false); await st.approveStocktake(actor, id, true);
+    assert.deepEqual([await at(11, s2.id), await at(11, s3.id), await at(10), await at(12)], [0, 6, 0, 0]);
+    await ledger();
+  });
+  await test("بيع آجل: الدين، التحصيل، والمرتجع بينزل من الدين الأول", async () => {
+    await setQty(13, 10);
+    const p = await priceOf(13), [c] = await db.insert(t.customers).values({ name: "عميلة آجل" }).returning();
+    await assert.rejects(createSale(actor, sale({ items: [{ variantId: 13, qty: 2 }], expectedTotal: 2 * p, credit: p })), /باسم عميل/);
+    const { id } = await createSale(actor, sale({ items: [{ variantId: 13, qty: 2 }], expectedTotal: 2 * p, credit: p, customerId: c.id }));
+    assert.equal(await customerBalance(c.id), p);
+    await assert.rejects(collect(actor, c.id, p + 1, "cash", ""), /بس/);
+    await collect(actor, c.id, 100, "cash", "");
+    const [it] = await db.select().from(t.saleItems).where(eq(t.saleItems.saleId, id));
+    const back = () => returnItems(actor, { key: key(), saleId: id, items: [{ itemId: it.id, qty: 1 }], restock: true, reason: "" });
+    assert.equal((await back()).toAccount, p); assert.equal((await back()).toAccount, 0);
+  });
+  await test("مواعيد المحل: الجمعة 3 العصر، والخميس لـ 11، والباقي لـ 10 ونص", async () => {
+    const { DEFAULT_HOURS, shiftFor } = await import("@/lib/hours"), e = { followShop: true, shiftStart: "09:00:00", shiftEnd: "17:00:00" };
+    const h = (d: string) => Object.values(shiftFor(e, d, DEFAULT_HOURS)).join();
+    assert.deepEqual([h("2026-12-23"), h("2026-12-24"), h("2026-12-25"), h("2026-12-26")], ["10:30,22:30", "10:30,23:00", "15:00,23:00", "10:30,22:30"]);
+    assert.equal(Object.values(shiftFor({ ...e, followShop: false }, "2026-12-25", DEFAULT_HOURS)).join(), "09:00,17:00");
+  });
+
+  /* ---------- Access ---------- */
+  await test("Softmagic: الأصناف والأرصدة والعملاء والموردين والفواتير تتنقل وتتربط ببعضها", async () => {
+    const { build, guess, ENTITIES } = await import("@/lib/access-map"), { saveLegacy } = await import("@/services/legacy");
+    const T = (name: string, rows: Record<string, string | number | Date | null>[]) => ({ name, columns: Object.keys(rows[0]), rows });
+    const old = [
+      T("الاصناف", [{ "كود الصنف": 501, "اسم الصنف": "برا اوشن قطن 85B اسود", "الباركود": "77001", "كود المجموعة": 3, "سعر البيع": 250, "سعر الشراء": 140, "كود المورد": 9 }, { "كود الصنف": 502, "اسم الصنف": "برا اوشن قطن 90B ابيض", "الباركود": "77001", "كود المجموعة": 3, "سعر البيع": 250, "سعر الشراء": 140, "كود المورد": 9 }, { "كود الصنف": 503, "اسم الصنف": "شراب نايلون", "الباركود": null, "كود المجموعة": 4, "سعر البيع": 0, "سعر الشراء": 20, "كود المورد": 9 }]),
+      T("المجموعات", [{ "كود المجموعة": 3, "اسم المجموعة": "برا" }, { "كود المجموعة": 4, "اسم المجموعة": "شرابات اوشن" }]),
+      T("الموردين", [{ "كود المورد": 9, "اسم المورد": "مورد اوشن", "تليفون": "0225550099", "الرصيد": 1500.5 }]),
+      T("العملاء", [{ "كود العميل": 1, "اسم العميل": "سعاد اوشن", "الموبايل": "٠١٠٥٥٥٠٠٠٩٩", "الرصيد": 300 }, { "كود العميل": 2, "اسم العميل": "سعاد اوشن", "الموبايل": null, "الرصيد": -50 }]),
+      T("ارصدة المخازن", [{ "كود المخزن": 1, "كود الصنف": 501, "الكمية": 7 }, { "كود المخزن": 1, "كود الصنف": 503, "الكمية": -3 }, { "كود المخزن": 2, "كود الصنف": 502, "الكمية": 4 }, { "كود المخزن": 2, "كود الصنف": 999, "الكمية": 4 }]),
+      T("المخازن", [{ "كود المخزن": 1, "اسم المخزن": "فرع اوشن" }, { "كود المخزن": 2, "اسم المخزن": "مخزن اوشن" }]),
+      T("فواتير البيع", [{ "رقم الفاتورة": 71, "التاريخ": new Date("2025-03-04T00:00:00Z"), "كود العميل": 1, "كود المخزن": 1 }]),
+      T("تفاصيل الفواتير", [{ "رقم الفاتورة": 71, "كود الصنف": 501, "الكمية": 2, "السعر": 240 }, { "رقم الفاتورة": 71, "كود الصنف": 501, "الكمية": 1, "السعر": 250 }]),
+    ];
+    const maps = Object.fromEntries(ENTITIES.map((e) => [e.key, guess(old, e.key)]));
+    maps.items!.split = true;
+    const out = build(old, maps, { sizes: (await db.select().from(t.sizes)).map((x) => x.name), colors: (await db.select().from(t.colors)).map((x) => x.name) }, "old.mdb");
+    const pick = Object.fromEntries(out.sheets.map((s) => [s.key, s.rows]));
+    assert.deepEqual(pick.items.map((r) => [r.name, r.size, r.color, r.category, r.legacy, r.supplier]), [["برا اوشن قطن", "85B", "أسود", "برا", "501", "مورد اوشن"], ["برا اوشن قطن", "90B", "أبيض", "برا", "502", "مورد اوشن"], ["شراب نايلون", "مقاس واحد", "غير محدد", "شرابات اوشن", "503", "مورد اوشن"]]);
+    assert.deepEqual(pick.balances, [{ item: "501", location: "فرع اوشن", qty: 7 }, { item: "502", location: "مخزن اوشن", qty: 4 }]);
+    assert.deepEqual(out.legacy.map((l) => [l.no, l.day, l.customer, l.branch, l.total, l.item]), [["71", "2025-03-04", "سعاد اوشن", "فرع اوشن", 480, "برا اوشن قطن 85B اسود"], ["71", "2025-03-04", "سعاد اوشن", "فرع اوشن", 250, "برا اوشن قطن 85B اسود"]]);
+    const asBook = SHEETS.flatMap((d) => (pick[d.key] ? [{ name: d.name, rows: new Map([[1, d.columns.map((c) => c.title)], ...pick[d.key].map((r, i) => [i + 2, d.columns.map((c) => r[c.key] ?? null)] as const)] as [number, (string | number | null)[]][]) }] : []));
+    const dry = await importWorkbook(boss, asBook, false);
+    assert.deepEqual(dry.errors, []);
+    assert.deepEqual((await importWorkbook(boss, asBook, true)).errors, []);
+    const bal = () => rows<{ n: string; q: number }>(sql`select l.name n, sum(s.qty)::int q from stock s join shelves h on h.id = s.shelf_id join locations l on l.id = h.location_id where l.name like '%اوشن%' group by 1 order by 1`);
+    assert.deepEqual(await bal(), [{ n: "فرع اوشن", q: 7 }, { n: "مخزن اوشن", q: 4 }]);
+    assert.deepEqual((await importWorkbook(boss, asBook, true)).errors, []); // نفس الملف تاني
+    assert.deepEqual(await bal(), [{ n: "فرع اوشن", q: 7 }, { n: "مخزن اوشن", q: 4 }]);
+    assert.equal((await rows<{ b: number }>(sql`select sum(e.amount)::int b from customer_entries e join customers c on c.id = e.customer_id where c.name like 'سعاد اوشن%'`))[0].b, 30000);
+    assert.equal((await rows<{ b: number }>(sql`select sum(e.amount)::int b from supplier_entries e join suppliers c on c.id = e.supplier_id where c.name = 'مورد اوشن'`))[0].b, 150050);
+    assert.equal(await saveLegacy(boss, out.legacy, true), 2); assert.equal(await saveLegacy(boss, out.legacy, true), 0);
+    assert.equal((await rows(sql`select 1 from legacy_sales where invoice_no = '71' and variant_id is not null`)).length, 2);
+    await ledger();
+  });
+
+  /* ---------- النسخ الاحتياطي ---------- */
+  await test("نسخ واسترجاع: كل الجداول بترجع بالحرف، والتلف وكلمة السر بيتكشفوا", async () => {
+    const b = await import("@/services/backup"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "asala-bk-")), mirror = path.join(dir, "mirror");
+    const print = async () => Object.fromEntries(await Promise.all(b.TABLES.map(async (n) => [n, (await rows<{ h: string }>(sql`select coalesce(md5(string_agg(j, '|' order by j)), '') h from (select to_jsonb(x)::text j from ${sql.identifier(n)} x) y`))[0].h] as const)));
+    const before = await print(), a = await b.backupTo(dir, "manual", mirror);
+    console.log(`   أول نسخة ${a.ms} مللي، ${a.rows} سجل، ${Math.round(a.bytes / 1024)} كيلو`);
+    assert.equal(a.mirrorError, "");
+    const same = await b.backupTo(dir, "auto", mirror); assert.equal(same.same, true); assert.equal(same.added, 0);
+    await setQty(14, 5); await createSale(actor, sale({ items: [{ variantId: 14, qty: 1 }], expectedTotal: await priceOf(14) }));
+    const second = await b.backupTo(dir, "auto", mirror);
+    console.log(`   تاني نسخة ${second.ms} مللي، زادت ${Math.round(second.bytes / 1024)} كيلو`);
+    assert.ok(second.added > 0 && second.bytes < a.bytes / 2);
+    const file = await b.exportFile(await b.openBackup(mirror, a.name), "سر قوي");
+    assert.throws(() => b.openFile(file, ""), /كلمة سر/); assert.throws(() => b.openFile(file, "غلط"), /غلط/);
+    const now = await print();
+    const src = await b.openBackup(dir, a.name), part = src.m.tables.sales[0].h, broken = { m: src.m, get: async (h: string) => { const x = await src.get(h); if (h === part) x[x.length - 9] ^= 1; return x; } };
+    await assert.rejects(b.restore(broken), /تالف/); assert.deepEqual(await print(), now); // القديم زي ما هو
+    await b.restore(b.openFile(file, "سر قوي"));
+    assert.deepEqual({ ...(await print()), nodes: "" }, { ...before, nodes: "" });
+    await setQty(14, 5); await createSale(actor, sale({ items: [{ variantId: 14, qty: 1 }], expectedTotal: await priceOf(14) })); // الأرقام بتكمل من غير تصادم
+    await ledger();
+  });
+  await test("سياسة الاحتفاظ بالنسخ", async () => {
+    const { keep } = await import("@/services/backup"), now = Date.parse("2026-12-25T12:00:00Z"), list = Array.from({ length: 24 * 400 }, (_, h) => { const d = new Date(now - h * 3600_000).toISOString(); return { name: d, at: d, label: "auto" }; });
+    const k = keep(list, now); assert.ok(k.size > 80 && k.size < 100, String(k.size)); assert.ok(k.has(list[0].name));
   });
   console.log(`\n${passed} اختبار نجحوا`);
 }

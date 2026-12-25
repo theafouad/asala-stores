@@ -21,7 +21,7 @@ function parseXml(xml: string, h: Handler) {
 const colIndex = (ref: string) => [...ref.replace(/\d+$/, "")].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
 const DATE_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
 
-export function readXlsx(bytes: Uint8Array, limits = { unpacked: 60_000_000, rows: 20_000, cols: 60 }): SheetData[] {
+export function readXlsx(bytes: Uint8Array, limits = { unpacked: 60_000_000, rows: 60_000, cols: 60 }): SheetData[] {
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw new XlsxError("الملف بصيغة Excel قديمة (‎.xls) أو عليه كلمة سر. احفظه من Excel باسم ‎.xlsx من غير كلمة سر");
   let size = 0, files: Record<string, Uint8Array>;
   try {

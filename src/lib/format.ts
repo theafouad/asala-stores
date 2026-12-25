@@ -43,3 +43,10 @@ export const LEAVE_STATUS = { pending: "مستنية الرد", approved: "مو�
 export const ENTRY_TYPES = { bonus: "مكافأة", deduction: "خصم", advance: "سلفة" } as const;
 export const MOVEMENTS = { receive: "استلام", sale: "بيع", return: "مرتجع", transfer: "نقل", adjust: "جرد", supplier_return: "مرتجع لمورد" } as const;
 export const SUPPLIER_ENTRIES = { opening: "رصيد افتتاحي", purchase: "فاتورة شراء", return: "مرتجع للمورد", payment: "دفعة" } as const;
+
+/** رقم المستند: فواتير جهاز 3 بتتكتب 3/125، وفواتير الويب 125 */
+export const docNo = (id: number) => (id >= 10_000_000 ? `${Math.floor(id / 10_000_000)}/${id % 10_000_000}` : String(id));
+export const parseDocNo = (s: string) => { const m = s.match(/^(?:(\d{1,3})[-/])?(\d{1,9})$/); const n = m ? Number(m[1] ?? 0) * 10_000_000 + Number(m[2]) : 0; return n < 2 ** 31 ? n : 0; };
+export const CUSTOMER_ENTRIES = { opening: "رصيد افتتاحي", sale: "فاتورة آجل", refund: "مرتجع", payment: "دفعة" } as const;
+/** 22:30 ← 10:30 م */
+export const hour = (t: string) => { const h = Number(t.slice(0, 2)), m = t.slice(3, 5); return `${h % 12 || 12}${m === "00" ? "" : `:${m}`} ${h < 12 ? "ص" : "م"}`; };

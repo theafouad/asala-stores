@@ -6,13 +6,19 @@ import { run } from "@/lib/action";
 import { getUser } from "@/lib/auth";
 import { clean, cleanSize, CODE_RE } from "@/lib/coding";
 import { int, list, money, oneOf, optDay, optInt, phone, text, UserError } from "@/lib/form";
-import { egp } from "@/lib/format";
+import { docNo, egp } from "@/lib/format";
 import { can } from "@/lib/permissions";
 import { addVariants, checkStyle, createCategoryRow, nextStyle } from "@/services/coding";
 import { audit, moveStock } from "@/services/core";
+import { workBranch } from "@/services/branches";
+import { collect } from "@/services/customers";
+import { assertOwns, shelfOwners, thisNode } from "@/services/nodes";
 import { createSale, returnItems, type SaleInput } from "@/services/sales";
 
 const ID = { min: 1, max: 2 ** 31 - 1 };
+async function assertCloud() {
+  if (await thisNode()) throw new UserError("الأماكن والرفوف بتتعدل من الويب، وبتوصل للجهاز لوحدها");
+}
 
 /* ---------- المنتجات ---------- */
 const supplierField = (fd: FormData) => (fd.get("supplierId") ? int(fd, "supplierId", "المورد", ID) : null);
@@ -146,6 +152,9 @@ export async function transferStock(variantId: number, shelfId: number, fd: Form
     const to = int(fd, "to", "الرف الجديد", ID), qty = int(fd, "qty", "الكمية", { min: 1 });
     if (to === shelfId) throw new UserError("اختار رف مختلف");
     await db.transaction(async (tx) => {
+      const o = await shelfOwners([shelfId, to], tx);
+      if (o.get(shelfId)?.branch !== o.get(to)?.branch) throw new UserError("الرف ده في فرع تاني. استخدم «تحويل بين الفروع»");
+      await assertOwns(o.get(shelfId)!.branch, tx);
       // قفل الصفين بترتيب ثابت
       await tx.select({ q: stock.qty }).from(stock).where(and(eq(stock.variantId, variantId), inArray(stock.shelfId, [shelfId, to]))).orderBy(stock.shelfId).for("update");
       await moveStock(tx, { variantId, shelfId, delta: -qty, type: "transfer", userId: user.id });
@@ -170,13 +179,15 @@ export async function countStock(variantId: number, shelfId: number, seen: numbe
 export async function createLocation(fd: FormData) {
   return run("stock.manage", async (user) => {
     const name = text(fd, "name", "اسم المكان", { max: 60 });
-    await db.insert(locations).values({ name, sellPriority: int(fd, "sellPriority", "أولوية البيع", { min: 1, max: 99 }) });
+    await assertCloud();
+    await db.insert(locations).values({ name, branchId: int(fd, "branchId", "الفرع", ID), sellPriority: int(fd, "sellPriority", "أولوية البيع", { min: 1, max: 99 }) });
     await audit(db, user, "إضافة مكان", name);
     return "المكان اتضاف";
   });
 }
 export async function createRack(locationId: number, fd: FormData) {
   return run("stock.manage", async (user) => {
+    await assertCloud();
     const rack = text(fd, "rack", "اسم الاستاند", { max: 8 }).toUpperCase();
     const levels = int(fd, "levels", "عدد الأدوار", { min: 1, max: 10 }), slots = int(fd, "slots", "عدد الخانات", { min: 1, max: 12 });
     const capacity = int(fd, "capacity", "سعة الرف", { min: 1, max: 5000 });
@@ -191,6 +202,7 @@ export async function createRack(locationId: number, fd: FormData) {
 }
 export async function updateShelf(id: number, fd: FormData) {
   return run("stock.manage", async () => {
+    await assertCloud();
     await db.update(shelves).set({ capacity: int(fd, "capacity", "سعة الرف", { min: 1, max: 5000 }) }).where(eq(shelves.id, id));
     return "السعة اتحفظت";
   });
@@ -199,12 +211,19 @@ export async function updateShelf(id: number, fd: FormData) {
 /* ---------- البيع ---------- */
 export async function sell(input: SaleInput) {
   return run("pos.sell", async (user) => {
+    if (input?.credit && !can(user, "pos.credit")) throw new UserError("البيع الآجل مش من صلاحياتك");
+    // فرع البيع من السيرفر: كاشير فرع مايقدرش يبيع من فرع تاني
+    const { current } = await workBranch(user);
+    if (!current || current.id !== input?.branchId) throw new UserError("الفرع اتغير. حدّث الصفحة وراجع الفاتورة");
     const s = await createSale(user, input);
-    return { id: s.id, message: `فاتورة ${s.id} اتسجلت` };
+    return { id: s.id, message: `فاتورة ${docNo(s.id)} اتسجلت` };
   });
 }
 export async function returnSale(input: Parameters<typeof returnItems>[1]) {
-  return run("sales.return", async (user) => `المرتجع اتسجل. رجّع للعميل ${egp((await returnItems(user, input)).amount)}`);
+  return run("sales.return", async (user) => {
+    const r = await returnItems(user, input), cash = r.amount - r.toAccount;
+    return `المرتجع اتسجل. ${r.toAccount ? `اتخصم من حساب العميل ${egp(r.toAccount)}${cash ? `، ورجّعله نقدي ${egp(cash)}` : ""}` : `رجّع للعميل ${egp(cash)}`}`;
+  });
 }
 
 /* ---------- العملاء ---------- */
@@ -217,6 +236,14 @@ export async function saveCustomer(id: number | null, fd: FormData) {
     }
     const [c] = await db.insert(customers).values(v).returning({ id: customers.id });
     return { message: "العميل اتضاف", id: c.id };
+  });
+}
+
+export async function payCustomer(id: number, fd: FormData) {
+  return run("pos.credit", async (user) => {
+    const amount = money(fd, "amount", "المبلغ", { min: 1 });
+    await collect(user, id, amount, oneOf(fd, "method", "طريقة الدفع", ["cash", "card", "instapay", "wallet"] as const), text(fd, "note", "الملاحظة", { optional: true }));
+    return `اتحصل ${egp(amount)}`;
   });
 }
 

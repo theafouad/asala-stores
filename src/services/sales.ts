@@ -1,14 +1,15 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, rows } from "@/db";
-import { customers, discounts, products, refunds, saleItems, sales, variants } from "@/db/schema";
+import { customerEntries, customers, discounts, products, refunds, saleItems, sales, variants } from "@/db/schema";
 import { computeDiscount, refundFor, type DiscountRule } from "@/lib/discount";
 import { UserError } from "@/lib/form";
-import { egp, today } from "@/lib/format";
-import { audit, moveStock, type Actor } from "./core";
+import { docNo, egp, today } from "@/lib/format";
+import { audit, moveStock, takeStock, type Actor } from "./core";
+import { assertOwns } from "./nodes";
 
 export type SaleInput = {
   key: string; items: { variantId: number; qty: number }[]; customerId: number | null; discountId: number | null;
-  payment: "cash" | "card" | "instapay" | "wallet"; expectedTotal: number;
+  payment: "cash" | "card" | "instapay" | "wallet"; expectedTotal: number; branchId: number; credit: number; // credit = الجزء الآجل
 };
 
 export const discountUsable = (d: typeof discounts.$inferSelect, onDay = today()) =>
@@ -21,6 +22,7 @@ export async function createSale(user: Actor, input: SaleInput): Promise<{ id: n
   if (!Array.isArray(input.items) || !input.items.length) throw new UserError("الفاتورة فاضية");
   if (input.items.length > 100 || input.items.some((i) => !posInt(i.variantId, 2 ** 31 - 1) || !posInt(i.qty, 999))) throw new UserError("الكميات مش صحيحة");
   if (!["cash", "card", "instapay", "wallet"].includes(input.payment)) throw new UserError("اختار طريقة الدفع");
+  if (!posInt(input.branchId, 2 ** 31 - 1)) throw new UserError("اختار الفرع");
   for (const id of [input.customerId, input.discountId]) if (id !== null && !posInt(id, 2 ** 31 - 1)) throw new UserError("طلب غير صالح");
 
   const wanted = new Map<number, number>();
@@ -58,9 +60,13 @@ export async function createSale(user: Actor, input: SaleInput): Promise<{ id: n
     const total = subtotal - d.total;
     if (total !== input.expectedTotal) throw new UserError(`الأسعار اتغيرت. الإجمالي الجديد ${egp(total)}، راجع الفاتورة وأكد تاني`);
 
+    const credit = input.credit ?? 0;
+    if (!Number.isInteger(credit) || credit < 0 || credit > total) throw new UserError("المبلغ الآجل مش صحيح");
+    if (credit && input.customerId === null) throw new UserError("البيع الآجل لازم يكون باسم عميل");
+
     const [sale] = await tx.insert(sales).values({
       requestKey: input.key, customerId: input.customerId, userId: user.id, subtotal, discount: d.total,
-      discountId: rule?.id ?? null, discountName: rule?.name ?? null, total, payment: input.payment,
+      discountId: rule?.id ?? null, discountName: rule?.name ?? null, total, payment: input.payment, branchId: input.branchId, credit,
     }).onConflictDoNothing({ target: sales.requestKey }).returning({ id: sales.id });
     if (!sale) return { id: (await previous())!.id, repeated: true };
 
@@ -72,21 +78,8 @@ export async function createSale(user: Actor, input: SaleInput): Promise<{ id: n
     }
     await tx.insert(saleItems).values(lines.map((l, i) => ({ saleId: sale.id, variantId: l.id, qty: l.qty, price: l.price, cost: l.cost, discount: d.perLine[i] })));
 
-    // قفل صفوف الرصيد بترتيب ثابت، وبعدها السحب من المحل الأول ثم المخزن
-    await tx.execute(sql`select 1 from stock where variant_id in ${ids} order by variant_id, shelf_id for update`);
-    const available = await rows<{ v: number; s: number; qty: number }>(sql`
-      select st.variant_id v, st.shelf_id s, st.qty from stock st join shelves sh on sh.id = st.shelf_id join locations l on l.id = sh.location_id
-      where st.variant_id in ${ids} and st.qty > 0 order by st.variant_id, l.sell_priority, st.qty desc, st.shelf_id`, tx);
-    for (const l of lines) {
-      let left = l.qty;
-      for (const a of available.filter((x) => x.v === l.id)) {
-        if (!left) break;
-        const take = Math.min(left, a.qty);
-        await moveStock(tx, { variantId: l.id, shelfId: a.s, delta: -take, type: "sale", userId: user.id, saleId: sale.id });
-        left -= take;
-      }
-      if (left) throw new UserError(`الرصيد لا يكفي: ${l.name} ${l.size} ${l.color}، المتاح ${l.qty - left}`);
-    }
+    await takeStock(tx, input.branchId, lines.map((l) => ({ id: l.id, qty: l.qty, label: `${l.name} ${l.size} ${l.color}` })), { type: "sale", userId: user.id, saleId: sale.id });
+    if (credit) await tx.insert(customerEntries).values({ customerId: input.customerId!, type: "sale", amount: credit, saleId: sale.id, branchId: input.branchId, userId: user.id });
     return { id: sale.id, repeated: false };
   });
 }
@@ -105,11 +98,12 @@ export async function returnItems(
   return db.transaction(async (tx) => {
     const [sale] = await tx.select().from(sales).where(eq(sales.id, input.saleId)).for("update");
     if (!sale) throw new UserError("الفاتورة مش موجودة");
-    const [done] = await tx.select({ amount: refunds.amount, saleId: refunds.saleId }).from(refunds).where(eq(refunds.requestKey, input.key));
+    const [done] = await tx.select({ amount: refunds.amount, toAccount: refunds.toAccount, saleId: refunds.saleId }).from(refunds).where(eq(refunds.requestKey, input.key));
     if (done) {
       if (done.saleId !== sale.id) throw new UserError("طلب غير صالح");
-      return { amount: done.amount };
+      return { amount: done.amount, toAccount: done.toAccount };
     }
+    await assertOwns(sale.branchId, tx);
     const items = await tx.select().from(saleItems).where(eq(saleItems.saleId, sale.id)).orderBy(saleItems.variantId);
     let total = 0;
     for (const [itemId, qty] of want) {
@@ -126,9 +120,13 @@ export async function returnItems(
         await moveStock(tx, { variantId: it.variantId, shelfId: from.s, delta: want.get(it.id)!, type: "return", userId: user.id, saleId: sale.id, note: input.reason });
       }
     }
+    // الفاتورة الآجل: المرتجع بينزل من دينها الأول، والباقي بيرجع نقدي
+    const [{ settled }] = await rows<{ settled: number }>(sql`select coalesce(-sum(amount), 0)::int settled from customer_entries where sale_id = ${sale.id} and type = 'refund'`, tx);
+    const toAccount = Math.min(total, sale.credit - settled);
+    if (toAccount > 0) await tx.insert(customerEntries).values({ customerId: sale.customerId!, type: "refund", amount: -toAccount, saleId: sale.id, branchId: sale.branchId, userId: user.id });
     await tx.update(sales).set({ refunded: sql`${sales.refunded} + ${total}` }).where(eq(sales.id, sale.id));
-    await tx.insert(refunds).values({ requestKey: input.key, saleId: sale.id, amount: total, reason: String(input.reason ?? "").slice(0, 200), restocked: input.restock, userId: user.id });
-    await audit(tx, user, "مرتجع", `فاتورة ${sale.id} بمبلغ ${egp(total)}${input.restock ? "" : "، من غير رجوع للمخزن"}`);
-    return { amount: total };
+    await tx.insert(refunds).values({ requestKey: input.key, saleId: sale.id, amount: total, toAccount, reason: String(input.reason ?? "").slice(0, 200), restocked: input.restock, userId: user.id });
+    await audit(tx, user, "مرتجع", `فاتورة ${docNo(sale.id)} بمبلغ ${egp(total)}${input.restock ? "" : "، من غير رجوع للمخزن"}`);
+    return { amount: total, toAccount };
   });
 }

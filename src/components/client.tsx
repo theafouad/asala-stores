@@ -121,8 +121,11 @@ export function Nav({ groups }: { groups: NavGroup[] }) {
   const all = groups.flatMap((g) => g.links.map((l) => l.href));
   // أطول رابط مطابق هو الصفحة الحالية
   const current = all.filter((h) => path === h || (h !== "/" && path.startsWith(h + "/"))).sort((a, b) => b.length - a.length)[0];
+  const box = useRef<HTMLElement>(null);
+  // على الشاشات القصيرة القائمة بتلف، فالصفحة الحالية لازم تبان
+  useEffect(() => { box.current?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" }); }, [current]);
   return (
-    <nav className="nav grid gap-2" aria-label="القائمة الرئيسية">
+    <nav ref={box} className="nav grid gap-2" aria-label="القائمة الرئيسية">
       {groups.map((g) => (
         <div key={g.title}>
           <p className="px-3 pb-1 text-[.8rem] text-[#c79db0]">{g.title}</p>

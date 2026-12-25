@@ -7,6 +7,8 @@ import { Color, Field, one, Page, Panel, Table, type Search } from "@/components
 import { db, rows } from "@/db";
 import { locations } from "@/db/schema";
 import { requirePerm } from "@/lib/auth";
+import { allBranches } from "@/services/branches";
+import { thisNode } from "@/services/nodes";
 import { can } from "@/lib/permissions";
 
 export const metadata: Metadata = { title: "خريطة الرفوف" };
@@ -23,9 +25,9 @@ export default async function Shelves({ searchParams }: { searchParams: Search }
       select sh.id shelf, sh.code, l.name as location, p.name, v.size, v.color, st.qty from stock st join variants v on v.id = st.variant_id join products p on p.id = v.product_id join shelves sh on sh.id = st.shelf_id join locations l on l.id = sh.location_id
       where st.qty > 0 and (v.barcode = ${q} or v.sku ilike ${`%${words.join(" ")}%`} or (${sql.join(words.map((w) => sql`(p.name || ' ' || v.size || ' ' || v.color) ilike ${`%${w}%`}`), sql` and `)})) order by l.sell_priority, sh.code, v.id limit 60`) : [],
   ]);
-  const lit = new Set(hits.map((h) => h.shelf)), edit = can(u, "stock.manage");
+  const lit = new Set(hits.map((h) => h.shelf)), brs = await allBranches(), edit = can(u, "stock.manage") && !(await thisNode());
   return (
-    <Page title="خريطة الرفوف" note="اكتب الصنف والمقاس واللون، والرف اللي عليه هينوّر. الشريط تحت كل رف بيوضح مليان قد إيه." actions={edit && <Modal label="إضافة مكان" title="مكان جديد" className="btn btn-2"><ActionForm action={createLocation} submit="إضافة المكان"><Field label="اسم المكان"><input name="name" className="input" required placeholder="مخزن الدور التاني" /></Field><Field label="ترتيب السحب عند البيع" hint="الرقم الأقل يتسحب منه الأول. المحل 1 والمخزن 2"><input name="sellPriority" className="input n" inputMode="numeric" required defaultValue={locs.length + 1} /></Field></ActionForm></Modal>}>
+    <Page title="خريطة الرفوف" note="اكتب الصنف والمقاس واللون، والرف اللي عليه هينوّر. الشريط تحت كل رف بيوضح مليان قد إيه." actions={edit && <Modal label="إضافة مكان" title="مكان جديد" className="btn btn-2"><ActionForm action={createLocation} submit="إضافة المكان"><Field label="الفرع"><select name="branchId" className="input" required>{brs.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></Field><Field label="اسم المكان"><input name="name" className="input" required placeholder="مخزن الدور التاني" /></Field><Field label="ترتيب السحب عند البيع" hint="الرقم الأقل يتسحب منه الأول. المحل 1 والمخزن 2"><input name="sellPriority" className="input n" inputMode="numeric" required defaultValue={locs.length + 1} /></Field></ActionForm></Modal>}>
       <AutoSubmit className="mb-5"><input type="search" name="q" defaultValue={q} autoFocus className="input min-h-12 max-w-xl text-lg" aria-label="الصنف ده فين؟" placeholder="الصنف ده فين؟ مثلًا: بيجامة ستان XL كحلي" /></AutoSubmit>
       {words.length > 0 && <div className="mb-6"><Panel title={hits.length ? `موجود في ${lit.size} رف` : undefined}><Table head={["الرف", "المكان", "الصنف", "المقاس", "اللون", "الكمية"]} empty="الصنف ده مش على أي رف دلوقتي" count={hits.length}>{hits.map((h, i) => <tr key={i}><td className="n"><Link href={`/shelves/${h.shelf}`}>{h.code}</Link></td><td>{h.location}</td><td>{h.name}</td><td>{h.size}</td><td><Color name={h.color} /></td><td className="n">{h.qty}</td></tr>)}</Table></Panel></div>}
       <div className="grid gap-8">
@@ -33,7 +35,7 @@ export default async function Shelves({ searchParams }: { searchParams: Search }
           const mine = list.filter((s) => s.loc === l.id), racks = [...new Set(mine.map((s) => s.rack))];
           return (
             <section key={l.id}>
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg">{l.name}</h2>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg">{l.name}{brs.length > 1 && <span className="font-sans text-base font-normal text-muted"> {brs.find((b) => b.id === l.branchId)?.name}</span>}</h2>
                 {edit && <Modal label="إضافة استاند" title={`استاند جديد في ${l.name}`} className="btn btn-2 btn-sm"><ActionForm action={createRack.bind(null, l.id)} submit="إضافة الاستاند"><Field label="اسم الاستاند" hint="حرف أو كلمة قصيرة، وكود الرف هيبقى مثلًا F-2-3: الدور 2 الخانة 3"><input name="rack" className="input" dir="ltr" required maxLength={8} placeholder="F" /></Field><div className="grid grid-cols-3 gap-3"><Field label="الأدوار"><input name="levels" className="input n" inputMode="numeric" required defaultValue={4} /></Field><Field label="خانات الدور"><input name="slots" className="input n" inputMode="numeric" required defaultValue={4} /></Field><Field label="سعة الخانة"><input name="capacity" className="input n" inputMode="numeric" required defaultValue={90} /></Field></div></ActionForm></Modal>}</div>
               {!racks.length && <p className="text-muted">مفيش رفوف في المكان ده لسه.</p>}
               <div className="grid gap-x-8 gap-y-6 xl:grid-cols-2">
