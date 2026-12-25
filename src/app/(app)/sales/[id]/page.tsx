@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Modal, PrintButton } from "@/components/client";
+import { PrintLogo } from "@/components/logo";
 import { idOf, Page, Panel, Table } from "@/components/ui";
 import { db, rows } from "@/db";
 import { customers, sales, users } from "@/db/schema";
@@ -35,7 +36,7 @@ export default async function Sale({ params }: { params: Promise<{ id: string }>
       <div className="flex flex-wrap items-start gap-6">
         <div className="w-full max-w-[21rem]" style={{ "--lace": "#fff" } as React.CSSProperties}>
           <article className="bg-white px-5 pt-5 pb-4 text-[.93rem]">
-            <header className="mb-3 text-center"><p className="font-head text-2xl font-semibold">{shop.shopName}</p>{shop.address && <p>{shop.address}</p>}{shop.phone && <p className="n">{shop.phone}</p>}</header>
+            <header className="mb-3 text-center"><PrintLogo className="mx-auto mb-2 w-40" /><p className="font-head text-lg font-semibold">{shop.shopName}</p>{shop.address && <p>{shop.address}</p>}{shop.phone && <p className="n">{shop.phone}</p>}</header>
             <dl className="n grid grid-cols-[auto_1fr] gap-x-3 border-y border-line py-2"><dt>فاتورة رقم</dt><dd>{id}</dd><dt>التاريخ</dt><dd>{dateTime(s.s.createdAt)}</dd><dt>الكاشير</dt><dd>{s.seller}</dd>{s.customer && <><dt>العميل</dt><dd>{s.customer}</dd></>}</dl>
             <table className="n my-2 w-full"><tbody>{items.map((i) => <tr key={i.id} className="align-top"><td className="py-1 whitespace-normal">{i.name}<div className="text-muted">{i.size}، {i.color}، {i.qty} × {egp(i.price)}</div></td><td className="py-1 text-end">{egp(i.qty * i.price)}</td></tr>)}</tbody></table>
             <dl className="n grid grid-cols-[1fr_auto] border-t border-line pt-2">

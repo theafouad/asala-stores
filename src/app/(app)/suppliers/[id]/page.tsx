@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { deletePayment, paySupplier, saveSupplier } from "@/actions/suppliers";
 import { ActionButton, ActionForm, Modal, PrintButton } from "@/components/client";
+import { PrintLogo } from "@/components/logo";
 import { Field, idOf, Page, Panel, Stats, Table, Tag } from "@/components/ui";
 import { db, rows } from "@/db";
 import { suppliers } from "@/db/schema";
@@ -33,7 +34,7 @@ export default async function Supplier({ params }: { params: Promise<{ id: strin
         <p>الرصيد الحالي: <b className="n">{egp(Math.abs(balance))}</b> {owed(balance)}</p>
         <div className="grid gap-3 sm:grid-cols-3"><Field label="المبلغ بالجنيه"><input name="amount" className="input n" inputMode="decimal" required /></Field><Field label="الطريقة"><select name="method" className="input">{Object.entries(PAYMENTS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field><Field label="التاريخ"><input type="date" name="day" className="input" required max={today()} defaultValue={today()} /></Field></div>
         <Field label="ملاحظة"><input name="note" className="input" placeholder="رقم التحويل أو الإيصال" /></Field></ActionForm></Modal></>}>
-      <div className="mb-4 hidden print:block"><h1>{shop.shopName}: كشف حساب {s.name}</h1><p>{day(today())}</p></div>
+      <div className="mb-4 hidden print:block"><PrintLogo className="mb-2 w-36" /><h1>{shop.shopName}: كشف حساب {s.name}</h1><p>{day(today())}</p></div>
       <div className="grid gap-4">
         <Stats items={[{ label: `الرصيد (${owed(balance)})`, value: egp(Math.abs(balance)) }, { label: "مشتريات", value: egp(sum("purchase")) }, { label: "مرتجع", value: egp(sum("return")) }, { label: "مدفوع", value: egp(sum("payment")) }]} />
         <Panel title="كشف الحساب"><Table head={["التاريخ", "البيان", "علينا", "دفعنا أو رجّعنا", "الرصيد", ""]} empty="لسه مفيش تعاملات. ابدأ بفاتورة شراء" count={list.length}>

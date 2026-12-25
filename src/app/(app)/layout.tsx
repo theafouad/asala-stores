@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import Link from "next/link";
 import { logout } from "@/actions/auth";
 import { ColorProvider, MobileNav, Nav, Toaster, type NavGroup } from "@/components/client";
+import { Logo } from "@/components/logo";
 import { db } from "@/db";
 import { colors, leaves } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
@@ -32,7 +33,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
       <MobileNav groups={groups} footer={me} />
       <aside className="no-print sticky top-0 z-10 hidden h-dvh w-60 flex-none bg-wine-deep text-white lg:block">
         <div className="flex h-full flex-col overflow-y-auto px-2 py-3">
-          <p className="mb-2 px-3 font-head text-2xl font-semibold">أصالة</p>
+          <Link href="/" className="mb-2 self-center"><Logo className="w-24" /></Link>
           <Nav groups={groups} />
           <div className="mt-auto">{me}</div>
         </div>

@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useId, useRef, useState, useTransition } from "react";
+import { Logo } from "@/components/logo";
 import type { Result } from "@/lib/action";
 
 /* ---------- درجات الألوان من شاشة التكويد ---------- */
@@ -127,7 +128,7 @@ export function Nav({ groups }: { groups: NavGroup[] }) {
           <p className="px-3 pb-1 text-[.8rem] text-[#c79db0]">{g.title}</p>
           {g.links.map((l) => (
             <Link key={l.href} href={l.href} aria-current={l.href === current ? "page" : undefined}>
-              <span className="flex items-center justify-between">{l.label}{!!l.count && <b className="n rounded bg-[#eea6bd] px-1.5 text-[.8rem] font-semibold text-wine-deep">{l.count}</b>}</span>
+              <span className="flex items-center justify-between">{l.label}{!!l.count && <b className="n rounded bg-[#f2c230] px-1.5 text-[.8rem] font-semibold text-wine-deep">{l.count}</b>}</span>
             </Link>
           ))}
         </div>
@@ -141,8 +142,8 @@ export function MobileNav({ groups, footer }: { groups: NavGroup[]; footer: Reac
   useEffect(() => setOpen(false), [path]);
   return (
     <div className="no-print sticky top-0 z-20 bg-wine-deep text-white lg:hidden">
-      <div className="flex items-center justify-between px-4 py-2">
-        <span className="font-head text-lg font-semibold">أصالة</span>
+      <div className="flex items-center justify-between px-4 py-1.5">
+        <Link href="/"><Logo className="w-[4.6rem]" /></Link>
         <button type="button" className="btn btn-sm border-[#ffffff55] bg-transparent" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "إغلاق" : "القائمة"}</button>
       </div>
       {open && <div className="max-h-[calc(100dvh-3.2rem)] overflow-y-auto px-2 pb-4"><Nav groups={groups} />{footer}</div>}
