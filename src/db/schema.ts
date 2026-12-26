@@ -205,8 +205,8 @@ export const customers = pgTable("customers", {
 export const discounts = pgTable("discounts", {
   id: serial().primaryKey(),
   name: text().notNull(),
-  kind: text().$type<"percent" | "fixed">().notNull(),
-  value: integer().notNull(), // نسبة مئوية أو قرش
+  kind: text().$type<"percent" | "fixed" | "gift">().notNull(),
+  value: integer().notNull(), // نسبة مئوية، أو قرش، أو عدد القطع اللي قبل الهدية
   scope: text().$type<"all" | "category" | "product" | "customer">().notNull(),
   targetId: integer("target_id"),
   minTotal: integer("min_total").notNull().default(0),

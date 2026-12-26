@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
+import { giftLabel, MAX_GIFT } from "@/lib/discount";
 import { createContext, useContext, useEffect, useId, useRef, useState, useTransition } from "react";
 import { Logo } from "@/components/logo";
 import type { Result } from "@/lib/action";
@@ -188,11 +189,14 @@ export function DiscountTarget({ scope: s0, kind: k0, value, children }: { scope
     <>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="field"><span>نوع الخصم</span>
-          <select name="kind" className="input" value={kind} onChange={(e) => setKind(e.target.value)}><option value="percent">نسبة %</option><option value="fixed">مبلغ ثابت</option></select></label>
-        <label className="field"><span>{kind === "percent" ? "النسبة %" : "المبلغ بالجنيه"}</span><input name="value" className="input n" inputMode="decimal" required defaultValue={value} /></label>
+          <select name="kind" className="input" value={kind} onChange={(e) => setKind(e.target.value)}><option value="percent">نسبة %</option><option value="fixed">مبلغ ثابت</option><option value="gift">اشتري قطع وخد قطعة هدية</option></select></label>
+        <label className="field"><span>{kind === "gift" ? "تشتري كام قطعة؟" : kind === "percent" ? "النسبة %" : "المبلغ بالجنيه"}</span>
+          {kind === "gift" ? <select key="gift" name="value" className="input" defaultValue={k0 === "gift" ? value : "2"}>{Array.from({ length: MAX_GIFT }, (_, i) => <option key={i} value={i + 1}>{giftLabel(i + 1)}</option>)}</select>
+            : <input key={kind} name="value" className="input n" inputMode="decimal" required defaultValue={k0 === kind ? value : ""} />}
+          {kind === "gift" && <small>الهدية هي أرخص قطعة، ولو العدد اتكرر الهدية بتتكرر</small>}</label>
         <label className="field"><span>الخصم على إيه</span>
           <select name="scope" className="input" value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="all">الفاتورة كلها</option><option value="category">قسم معين</option><option value="product">منتج معين</option><option value="customer">عميل معين</option>
+            <option value="all">{kind === "gift" ? "أي أصناف في المحل" : "الفاتورة كلها"}</option><option value="category">قسم معين</option><option value="product">منتج معين</option><option value="customer">عميل معين</option>
           </select></label>
         {children[scope]}
       </div>

@@ -1,6 +1,7 @@
 "use server";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, rows } from "@/db";
+import { giftLabel, MAX_GIFT } from "@/lib/discount";
 import { categories, colors, customers, discounts, locations, products, shelves, sizes, stock, variants } from "@/db/schema";
 import { run } from "@/lib/action";
 import { getUser } from "@/lib/auth";
@@ -250,11 +251,11 @@ export async function payCustomer(id: number, fd: FormData) {
 /* ---------- الخصومات ---------- */
 export async function saveDiscount(id: number | null, fd: FormData) {
   return run("discounts.manage", async (user) => {
-    const kind = oneOf(fd, "kind", "نوع الخصم", ["percent", "fixed"] as const);
+    const kind = oneOf(fd, "kind", "نوع الخصم", ["percent", "fixed", "gift"] as const);
     const scope = oneOf(fd, "scope", "الخصم على إيه", ["all", "category", "product", "customer"] as const);
     const v = {
       name: text(fd, "name", "اسم الخصم", { max: 80 }), kind, scope,
-      value: kind === "percent" ? int(fd, "value", "النسبة", { min: 1, max: 100 }) : money(fd, "value", "قيمة الخصم", { min: 1 }),
+      value: kind === "gift" ? int(fd, "value", "عدد القطع اللي قبل الهدية", { min: 1, max: MAX_GIFT }) : kind === "percent" ? int(fd, "value", "النسبة", { min: 1, max: 100 }) : money(fd, "value", "قيمة الخصم", { min: 1 }),
       targetId: scope === "all" ? null : int(fd, `target_${scope}`, { category: "القسم", product: "المنتج", customer: "العميل" }[scope], ID),
       minTotal: fd.get("minTotal") ? money(fd, "minTotal", "الحد الأدنى للفاتورة") : 0,
       startsOn: optDay(fd, "startsOn", "تاريخ البداية"), endsOn: optDay(fd, "endsOn", "تاريخ النهاية"), maxUses: optInt(fd, "maxUses", "عدد المرات", { min: 1 }),
@@ -271,7 +272,7 @@ export async function saveDiscount(id: number | null, fd: FormData) {
         if (v.maxUses !== null && v.maxUses < d.usedCount) throw new UserError(`الخصم اتستخدم ${d.usedCount} مرة بالفعل`);
         await tx.update(discounts).set(v).where(eq(discounts.id, id));
       } else await tx.insert(discounts).values({ ...v, createdBy: user.id });
-      await audit(tx, user, id ? "تعديل خصم" : "إنشاء خصم", `${v.name}: ${kind === "percent" ? `${v.value}%` : egp(v.value)}`);
+      await audit(tx, user, id ? "تعديل خصم" : "إنشاء خصم", `${v.name}: ${kind === "gift" ? giftLabel(v.value) : kind === "percent" ? `${v.value}%` : egp(v.value)}`);
     });
     return id ? "الخصم اتحفظ" : "الخصم بقى متاح للكاشير";
   });

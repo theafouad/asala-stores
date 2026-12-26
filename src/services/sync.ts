@@ -8,7 +8,8 @@ import { forgetNode, getState, RANGE, setState, thisNode, type LinkedNode } from
 import { applyStocktake } from "./stocktake";
 
 /** بيزيد مع أي تغيير في الجداول، عشان جهاز قديم مايكلمش ويب جديد بشكل غلط */
-export const PROTOCOL = 1;
+// 2: خصم «اشتري وخد هدية». الإصدار الأقدم كان هيحسبه مبلغ ثابت، فلازم التطبيق يتحدث قبل ما يزامن
+export const PROTOCOL = 2;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 type Row = Record<string, unknown>;
 export type Packet = { t: string; r?: Row; del?: string };

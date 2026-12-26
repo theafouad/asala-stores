@@ -174,6 +174,7 @@ export async function seedDemo(db: DB, password: string) {
       { name: "خصم الشتا على البيجامات", kind: "percent" as const, value: 15, scope: "category" as const, targetId: cat("بيجامات"), startsOn: addDays(T, -20), endsOn: addDays(T, 25) },
       { name: "100 جنيه على فاتورة 1500", kind: "fixed" as const, value: 10000, scope: "all" as const, minTotal: 150000 },
       { name: "عميلة مميزة: سارة", kind: "percent" as const, value: 10, scope: "customer" as const, targetId: customers[0].id },
+      { name: "اشتري قطعتين بانتي والتالتة هدية", kind: "gift" as const, value: 2, scope: "category" as const, targetId: cat("بانتي"), startsOn: T },
       { name: "افتتاح الموسم", kind: "percent" as const, value: 10, scope: "all" as const, startsOn: addDays(T, -85), endsOn: addDays(T, -71) },
     ].map((d) => ({ ...d, createdBy: uid("mohaseb"), createdAt: opened }))).returning();
 

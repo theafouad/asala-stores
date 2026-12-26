@@ -6,6 +6,7 @@ import { Field, Page, Panel, Table, Tag } from "@/components/ui";
 import { db, rows } from "@/db";
 import { categories, customers, discounts, products } from "@/db/schema";
 import { requirePerm } from "@/lib/auth";
+import { giftLabel } from "@/lib/discount";
 import { amount, day, egp, today } from "@/lib/format";
 
 export const metadata: Metadata = { title: "الخصومات" };
@@ -19,7 +20,7 @@ function Fields({ d, cats, prods, custs }: { d?: D; cats: Opt[]; prods: Opt[]; c
   return (
     <>
       <Field label="اسم الخصم" hint="الاسم ده بيظهر للكاشير وعلى الفاتورة"><input name="name" className="input" required defaultValue={d?.name} /></Field>
-      <DiscountTarget kind={d?.kind ?? "percent"} scope={d?.scope ?? "all"} value={d ? (d.kind === "percent" ? String(d.value) : amount(d.value).replace(/,/g, "")) : ""}>
+      <DiscountTarget kind={d?.kind ?? "percent"} scope={d?.scope ?? "all"} value={d ? (d.kind !== "fixed" ? String(d.value) : amount(d.value).replace(/,/g, "")) : ""}>
         {{ category: pick("category", "القسم", cats), product: pick("product", "المنتج", prods), customer: pick("customer", "العميل", custs) }}
       </DiscountTarget>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -51,8 +52,8 @@ export default async function Discounts() {
       <Panel>
         <Table head={["الخصم", "القيمة", "على", "المدة", "اتستخدم", "إجمالي الممنوح", "الحالة", ""]} empty="مفيش خصومات. أضف أول خصم وهيظهر للكاشير فورًا" count={list.length}>
           {list.map((d) => (
-            <tr key={d.id}><td>{d.name}</td><td className="n">{d.kind === "percent" ? `${d.value}%` : egp(d.value)}</td>
-              <td>{d.target ?? "الفاتورة كلها"}{d.minTotal > 0 && <div className="text-[.85rem] text-muted">من {egp(d.minTotal)}</div>}</td>
+            <tr key={d.id}><td>{d.name}</td><td className="n">{d.kind === "gift" ? giftLabel(d.value) : d.kind === "percent" ? `${d.value}%` : egp(d.value)}</td>
+              <td>{d.target ?? (d.kind === "gift" ? "أي أصناف" : "الفاتورة كلها")}{d.minTotal > 0 && <div className="text-[.85rem] text-muted">من {egp(d.minTotal)}</div>}</td>
               <td className="n text-[.9rem]">{d.startsOn || d.endsOn ? `${d.startsOn ? day(d.startsOn) : "من الأول"} إلى ${d.endsOn ? day(d.endsOn) : "مفتوح"}` : "مفتوح"}</td>
               <td className="n">{d.usedCount}{d.maxUses !== null && ` من ${d.maxUses}`}</td><td className="n">{egp(d.given)}</td><td>{status(d)}</td>
               <td><div className="flex gap-2"><Modal label="تعديل" title="تعديل الخصم" className="btn btn-2 btn-sm"><ActionForm action={saveDiscount.bind(null, d.id)} submit="حفظ" stay><Fields d={d} {...o} /></ActionForm></Modal>

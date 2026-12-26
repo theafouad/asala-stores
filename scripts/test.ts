@@ -115,6 +115,31 @@ async function main() {
       c.perLine.forEach((x, j) => assert.ok(x >= 0 && x <= lines[j].price * lines[j].qty));
     }
   });
+  await test("اشتري قطعتين والتالتة هدية: الأرخص هدية، وبتتكرر، وعلى القسم المختار بس", async () => {
+    const { oneAwayFromGift } = await import("@/lib/discount");
+    const g = { id: 1, name: "", kind: "gift" as const, value: 2, scope: "all" as const, targetId: null, minTotal: 0 }, L = (price: number, qty: number, categoryId = 1) => ({ productId: price, categoryId, price, qty });
+    const off = (rule: Parameters<typeof computeDiscount>[0], ...l: ReturnType<typeof L>[]) => computeDiscount(rule, l, null).total;
+    assert.deepEqual([off(g, L(100, 2)), off(g, L(100, 3)), off(g, L(100, 5)), off(g, L(100, 6))], [0, 100, 100, 200]);
+    assert.equal(off(g, L(500, 1), L(300, 1), L(200, 1)), 200);
+    assert.equal(off(g, L(500, 5), L(200, 1)), 700);
+    assert.equal(off({ ...g, scope: "category", targetId: 2 }, L(100, 2), L(90, 1, 2)), 0);
+    assert.equal(off({ ...g, scope: "category", targetId: 2 }, L(10, 4), L(90, 3, 2)), 90);
+    assert.equal(off({ ...g, value: 1 }, L(100, 4)), 200);
+    assert.deepEqual([1, 2, 3, 5].map((q) => oneAwayFromGift(g, [L(100, q)], null)), [false, true, false, true]);
+  });
+  await test("فاتورة بهدية: الـ 3 قطع بيخرجوا من المخزن، والمرتجع بيرجع المدفوع بالظبط", async () => {
+    await setQty(15, 10);
+    const p = await priceOf(15), [d] = await db.insert(t.discounts).values({ name: "2+1", kind: "gift", value: 2, scope: "all" }).returning();
+    await assert.rejects(createSale(actor, sale({ items: [{ variantId: 15, qty: 2 }], discountId: d.id, expectedTotal: 2 * p })), /شروط الخصم/);
+    const { id } = await createSale(actor, sale({ items: [{ variantId: 15, qty: 3 }], discountId: d.id, expectedTotal: 2 * p }));
+    const q = async () => (await rows<{ q: number }>(sql`select sum(qty)::int q from stock where variant_id = 15`))[0].q;
+    assert.equal(await q(), 7);
+    const [it] = await db.select().from(t.saleItems).where(eq(t.saleItems.saleId, id)), back = (qty: number) => returnItems(actor, { key: key(), saleId: id, items: [{ itemId: it.id, qty }], restock: true, reason: "" });
+    const one = (await back(1)).amount;
+    assert.ok(one < p); // مايرجعش سعر القطعة كامل والهدية معاه
+    assert.equal(one + (await back(2)).amount, 2 * p); assert.equal(await q(), 10);
+    await ledger();
+  });
   await test("الإجازات: الرصيد مايعديش، والتداخل مرفوض", async () => {
     const [e] = await db.insert(t.employees).values({ name: "عامل اختبار", salary: 300000, hireDate: "2020-01-01", weeklyOff: 5, annualLeave: 3 }).returning();
     const y = Number(today().slice(0, 4)) + 1, ask = (from: string, to: string) => requestLeave({ employeeId: e.id, type: "annual", from, to, reason: "" });
@@ -303,6 +328,7 @@ async function main() {
     await assert.rejects(st.openStocktake(actor, { locationId: l2.id, byShelf: false, categoryId: null, note: "" }), /جرد مفتوح/);
     await st.countItem(actor, id, { variantId: 11, shelfId: null, qty: 4, set: true });
     await st.countItem({ id: 2, name: "تاني" }, id, { variantId: 11, shelfId: null, qty: 5, set: true }); // 9 من 10
+    await new Promise((r) => setTimeout(r, 5)); // ساعة PGlite دقتها مللي ثانية، والعد والبيع هنا في نفس اللحظة
     await createSale(actor, sale({ items: [{ variantId: 11, qty: 3 }], branchId: b2, expectedTotal: 3 * (await priceOf(11)) }));
     await st.countItem(actor, id, { variantId: 10, shelfId: null, qty: 9, set: true }); // زيادة 2
     const d = await st.stocktakeDiffs(id);

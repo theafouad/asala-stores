@@ -5,7 +5,7 @@ import { findCustomers, saveCustomer, sell } from "@/actions/shop";
 import { call, Swatch, toast } from "@/components/client";
 import { Color } from "@/components/ui";
 import { norm as baseNorm } from "@/lib/coding";
-import { computeDiscount, type DiscountRule } from "@/lib/discount";
+import { computeDiscount, giftLabel, oneAwayFromGift, type DiscountRule } from "@/lib/discount";
 import { docNo, egp, PAYMENTS } from "@/lib/format";
 
 export type PosItem = { id: number; productId: number; categoryId: number; category: string; name: string; size: string; color: string; sku: string; barcode: string; price: number; qty: number; place: string; away: string };
@@ -47,6 +47,7 @@ export function Pos({ items, discounts, canAddCustomer, branch, picker, canCredi
   const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
   const options = discounts.map((d) => ({ d, off: computeDiscount(d, lines, customer?.id ?? null).total })).filter((o) => o.off > 0);
   const chosen = options.find((o) => o.d.id === discountId), off = chosen?.off ?? 0, total = subtotal - off;
+  const near = lines.length ? discounts.filter((d) => oneAwayFromGift(d, lines, customer?.id ?? null)) : [];
   const over = lines.some((l) => l.qty > l.stock);
   const paid = cash.trim() ? Math.round(Number(norm(cash)) * 100) : NaN, change = paid - total;
   const credit = onAccount ? Math.min(total, Math.max(0, total - (Number.isFinite(paid) ? paid : 0))) : 0;
@@ -158,6 +159,7 @@ export function Pos({ items, discounts, canAddCustomer, branch, picker, canCredi
                 <option value="">{options.length ? "من غير خصم" : lines.length ? "مفيش خصم متاح للفاتورة دي" : "أضف أصناف الأول"}</option>
                 {options.map((o) => <option key={o.d.id} value={o.d.id}>{o.d.name} (−{egp(o.off)})</option>)}
               </select></label>
+            {near.map((d) => <p key={d.id} className="rounded-md bg-wine-soft px-3 py-2 text-[.93rem] text-wine">{d.name}: ناقص قطعة واحدة وتاخد هدية{d.name.includes("هدية") ? "" : ` (${giftLabel(d.value)})`}</p>)}
             <fieldset className="grid grid-cols-4 gap-1"><legend className="mb-1 text-[.87rem] font-medium">الدفع</legend>
               {(Object.keys(PAYMENTS) as Pay[]).map((p) => <button key={p} type="button" aria-pressed={pay === p} onClick={() => setPay(p)} className={`btn btn-sm px-1 ${pay === p ? "" : "btn-2"}`}>{PAYMENTS[p]}</button>)}
             </fieldset>
